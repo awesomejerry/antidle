@@ -13,7 +13,7 @@ import type { OutMsg } from './sim/protocol';
 import type { StringKey } from './i18n';
 import { translate, type Lang } from './i18n';
 import { clearSave, dugFromSolid, loadLang, loadSave, writeLang, writeSave } from './save';
-import { WorldView, type HoverCell } from './render/worldView';
+import { WorldView, type HoverCell, type QueenPreview } from './render/worldView';
 
 const app = document.querySelector('#app');
 if (!app) throw new Error('missing app root');
@@ -63,6 +63,7 @@ hud.innerHTML = `
     <p class="hint" id="hint"></p>
   </div>
   <div id="fps">— fps</div>
+  <div id="hover-note"></div>
   <div id="toast"></div>
 `;
 
@@ -93,6 +94,7 @@ const el = {
   reset: must<HTMLButtonElement>('#reset'),
   hint: must<HTMLElement>('#hint'),
   fps: must<HTMLElement>('#fps'),
+  hover: must<HTMLElement>('#hover-note'),
   toast: must<HTMLElement>('#toast'),
 };
 
@@ -167,6 +169,17 @@ function sendDig(x: number, y: number, z: number): void {
   lastDigY = y;
   lastDigZ = z;
   worker.postMessage({ type: 'dig', x, y, z, radius: DIG_RADIUS });
+}
+
+function showQueenHover(preview: QueenPreview | null): void {
+  if (mode !== 'queen' || following || !preview) {
+    el.hover.classList.remove('show', 'ok', 'bad');
+    return;
+  }
+  el.hover.textContent = preview.ok ? t('queenOk') : t(rejectKey(preview.reason ?? undefined));
+  el.hover.classList.toggle('ok', preview.ok);
+  el.hover.classList.toggle('bad', !preview.ok);
+  el.hover.classList.add('show');
 }
 
 function toast(text: string): void {
@@ -261,11 +274,13 @@ function detach(): void {
   digging = false;
   world.follow(null);
   world.setSmell(false);
+  showQueenHover(null);
   renderChrome();
 }
 
 function setMode(next: 'dig' | 'queen'): void {
   mode = next;
+  showQueenHover(null);
   detach();
   renderChrome();
 }
@@ -343,10 +358,11 @@ canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 canvas.addEventListener('pointermove', (event) => {
   if (following) {
     world.hideHover();
+    showQueenHover(null);
     return;
   }
   const hit = world.raycast(event.clientX, event.clientY);
-  world.setHover(mode, hit);
+  showQueenHover(world.setHover(mode, hit));
   if (digging && mode === 'dig' && hit) sendDig(hit.point.x, hit.point.y, hit.point.z);
 });
 
@@ -366,12 +382,13 @@ canvas.addEventListener('pointerdown', (event) => {
   const hit = world.raycast(event.clientX, event.clientY);
   if (!hit) return;
   if (mode === 'queen') {
-    const cell = world.setHover('queen', hit);
-    if (!cell || queen) {
-      if (queen) toast(t('reject_occupied'));
+    const preview = world.setHover('queen', hit);
+    showQueenHover(preview);
+    if (!preview || !preview.ok) {
+      toast(t(rejectKey(preview?.reason ?? undefined)));
       return;
     }
-    worker.postMessage({ type: 'placeQueen', x: cell.x, y: cell.y, z: cell.z });
+    worker.postMessage({ type: 'placeQueen', x: preview.x, y: preview.y, z: preview.z });
     return;
   }
   digging = true;
@@ -383,7 +400,10 @@ canvas.addEventListener('pointerup', () => {
   digging = false;
 });
 canvas.addEventListener('pointerleave', () => {
-  if (!digging) world.hideHover();
+  if (!digging) {
+    world.hideHover();
+    showQueenHover(null);
+  }
 });
 
 window.addEventListener('resize', () => world.resize());
@@ -415,6 +435,13 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     }
     queen = { x: msg.x, y: msg.y, z: msg.z };
     world.setQueen(queen);
+    world.markHoverOccupied();
+    el.ants.textContent = '50';
+    if (mode === 'queen') {
+      el.hover.textContent = t('reject_occupied');
+      el.hover.classList.add('show', 'bad');
+      el.hover.classList.remove('ok');
+    }
     renderChrome();
     scheduleSave();
     return;

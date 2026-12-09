@@ -205,6 +205,30 @@ input[type="range"] {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
 }
 
+#hover-note {
+  position: absolute;
+  left: 50%;
+  bottom: 132px;
+  transform: translateX(-50%) translateY(6px);
+  background: rgba(24, 16, 12, 0.9);
+  border: 1px solid rgba(232, 196, 122, 0.4);
+  color: #f6f1e7;
+  padding: 8px 14px;
+  border-radius: 999px;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s ease, transform 0.15s ease;
+  z-index: 3;
+}
+
+#hover-note.show {
+  opacity: 1;
+  transform: translateX(-50%) translateY(0);
+}
+
+#hover-note.ok { border-color: #8ee07a; color: #e7ffd4; }
+#hover-note.bad { border-color: #e15a48; color: #ffd8d2; }
+
 #toast {
   position: absolute;
   left: 50%;
@@ -216,6 +240,8 @@ input[type="range"] {
   padding: 8px 14px;
   border-radius: 999px;
   opacity: 0;
+  pointer-events: none;
+  z-index: 3;
   transition: opacity 0.2s ease, transform 0.2s ease;
 }
 
