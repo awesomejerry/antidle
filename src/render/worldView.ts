@@ -152,6 +152,7 @@ export class WorldView {
   private readonly outlineMesh: InstancedMesh;
   private readonly pheroMesh: InstancedMesh;
   private readonly queen: Mesh;
+  private readonly followedMesh: Mesh;
   private readonly queenLight: PointLight;
   private readonly brush: Mesh;
   private readonly queenBox: Mesh;
@@ -277,6 +278,18 @@ export class WorldView {
     this.pheroMesh.frustumCulled = false;
     this.pheroMesh.renderOrder = 2;
     this.scene.add(this.pheroMesh);
+
+    this.followedMesh = new Mesh(
+      antGeo,
+      new MeshBasicMaterial({
+        color: 0xffe3a3,
+        clippingPlanes: this.clipPlanes,
+      }),
+    );
+    this.followedMesh.visible = false;
+    this.followedMesh.renderOrder = 7;
+    this.followedMesh.frustumCulled = false;
+    this.scene.add(this.followedMesh);
 
     this.queen = new Mesh(antGeo, this.queenMat);
     this.queen.scale.setScalar(2.6);
@@ -456,7 +469,7 @@ export class WorldView {
   setSmell(on: boolean): void {
     if (this.smell === on) return;
     this.smell = on;
-    this.soilMat.color.set(on ? 0x8d8680 : 0xffffff);
+    this.soilMat.color.set(on ? 0xc8c0b8 : 0xffffff);
     this.antMat.emissive.set(on ? 0xc47a40 : 0x8a5a30);
     this.antMat.emissiveIntensity = on ? 1 : 0.85;
     this.pheroDirty = true;
@@ -516,6 +529,8 @@ export class WorldView {
 
   follow(id: number | null): void {
     this.followId = id;
+    this.camera.near = id === null ? 0.08 : 0.03;
+    this.camera.updateProjectionMatrix();
     this.controls.enabled = id === null;
     if (id === null) {
       this.controls.target.copy(this.look);
@@ -835,25 +850,36 @@ export class WorldView {
       const bob = Math.sin(now * 0.014 + ghost.id) * 0.02;
       const side = ((ghost.id % 5) - 2) * 0.03;
       const followed = ghost.id === this.followId;
-      const scale = (ghost.carrying ? 2.45 : 2.25) * (followed ? 1.06 : 1);
+      // Overview ants are enlarged so they read from far away. In the follow
+      // camera every worker drops to a smaller size so neighbors do not fill the lens.
+      const close = this.followId !== null;
+      const base = close ? (ghost.carrying ? 1.7 : 1.55) : ghost.carrying ? 2.45 : 2.25;
+      const scale = base * (followed ? 1.08 : 1);
       this.dummy.position.set(
         pose.x + Math.cos(pose.yaw) * side,
         pose.y + bob,
         pose.z - Math.sin(pose.yaw) * side,
       );
       this.dummy.rotation.set(0, pose.yaw, Math.sin(now * 0.016 + ghost.id) * 0.12);
-      this.dummy.scale.setScalar(scale * 1.1);
+      this.dummy.scale.setScalar(followed ? scale : scale * 1.1);
       this.dummy.updateMatrix();
       this.outlineMesh.setMatrixAt(n, this.dummy.matrix);
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.antMesh.setMatrixAt(n, this.dummy.matrix);
+      if (followed) {
+        this.followedMesh.visible = true;
+        this.followedMesh.position.copy(this.dummy.position);
+        this.followedMesh.rotation.copy(this.dummy.rotation);
+        this.followedMesh.scale.copy(this.dummy.scale);
+      }
       this.tint.set(ghost.carrying ? 0xe4f08a : followed ? 0xfff1d0 : 0xffffff);
       this.antMesh.setColorAt(n, this.tint);
       n++;
     }
     this.outlineMesh.count = n;
     this.antMesh.count = n;
+    if (this.followId === null) this.followedMesh.visible = false;
     this.outlineMesh.instanceMatrix.needsUpdate = true;
     this.antMesh.instanceMatrix.needsUpdate = true;
     if (this.antMesh.instanceColor) this.antMesh.instanceColor.needsUpdate = true;
@@ -861,7 +887,7 @@ export class WorldView {
 
   private writePheromone(): void {
     const threshold = this.smell ? 0.8 : 1.6;
-    const boost = this.smell ? 0.82 : 1;
+    const boost = this.smell ? 1.15 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
     const push = (
@@ -924,14 +950,68 @@ export class WorldView {
     if (!ghost) return;
     const pose = this.pose(ghost, alpha);
     const forward = new Vector3(Math.sin(pose.yaw), 0, Math.cos(pose.yaw));
-    const underground = pose.y < SURFACE_Y - 0.15;
-    const back = underground ? 2.05 : 3.5;
-    const up = underground ? 1.15 : 2.05;
-    const desired = new Vector3(pose.x, pose.y, pose.z)
-      .addScaledVector(forward, -back)
-      .add(new Vector3(0, up, 0));
-    this.camera.position.lerp(desired, 0.14);
-    this.look.set(pose.x, pose.y + 0.12, pose.z).addScaledVector(forward, 0.7);
+    const underground = pose.y < SURFACE_Y - 0.2;
+    const body = new Vector3(pose.x, pose.y + 0.28, pose.z);
+    const back = underground ? 1.85 : 2.9;
+    const up = underground ? 0.58 : 1.55;
+    const desired = body.clone().addScaledVector(forward, -back).add(new Vector3(0, up, 0));
+    const resolved = this.pullCameraClear(body, desired, underground ? 1.2 : 2.1, !underground);
+    const gap = this.camera.position.distanceTo(resolved);
+    if (gap > 1.2 || this.cameraBlocked(this.camera.position.clone().lerp(resolved, 0.35))) {
+      this.camera.position.copy(resolved);
+    } else {
+      this.camera.position.lerp(resolved, 0.35);
+    }
+    const look = body.clone().addScaledVector(forward, underground ? 0.7 : 0.55).add(new Vector3(0, 0.16, 0));
+    this.look.lerp(look, 0.28);
     this.camera.lookAt(this.look);
+  }
+
+  /** Last air point along anchor → target, kept off solid voxels. */
+  private pullCameraClear(anchor: Vector3, desired: Vector3, minDist: number, allowLift: boolean): Vector3 {
+    const march = (target: Vector3): Vector3 => {
+      const delta = target.clone().sub(anchor);
+      const len = delta.length();
+      if (len < 1e-3) return anchor.clone();
+      const dir = delta.multiplyScalar(1 / len);
+      let best = anchor.clone().addScaledVector(dir, Math.min(0.4, len));
+      const steps = Math.max(1, Math.ceil(len / 0.12));
+      for (let i = 1; i <= steps; i++) {
+        const dist = Math.min(len, (i / steps) * len);
+        const point = anchor.clone().addScaledVector(dir, dist);
+        if (this.cameraBlocked(point)) break;
+        best.copy(point);
+      }
+      return best;
+    };
+    let best = march(desired);
+    if (best.distanceTo(anchor) >= minDist || !allowLift) return best;
+    for (let extra = 0.3; extra <= 2.1; extra += 0.3) {
+      const lifted = desired.clone().add(new Vector3(0, extra, 0));
+      const candidate = march(lifted);
+      if (candidate.distanceTo(anchor) > best.distanceTo(anchor)) best = candidate;
+      if (best.distanceTo(anchor) >= minDist) break;
+    }
+    return best;
+  }
+
+  private cameraBlocked(point: Vector3): boolean {
+    if (point.y < 0.05) return true;
+    const margin = 0.22;
+    const offsets = [
+      [0, 0, 0],
+      [margin, 0, 0],
+      [-margin, 0, 0],
+      [0, margin * 0.5, 0],
+      [0, -0.08, 0],
+      [0, 0, margin],
+      [0, 0, -margin],
+    ];
+    for (const [dx, dy, dz] of offsets) {
+      if (this.isSolid(Math.floor(point.x + dx), Math.floor(point.y + dy), Math.floor(point.z + dz))) {
+        return true;
+      }
+    }
+    return false;
   }
 }
