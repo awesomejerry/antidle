@@ -7,6 +7,7 @@ import {
   BoxGeometry,
   BufferAttribute,
   BufferGeometry,
+  CanvasTexture,
   CircleGeometry,
   Color,
   CylinderGeometry,
@@ -21,6 +22,7 @@ import {
   HemisphereLight,
   InstancedBufferAttribute,
   InstancedMesh,
+  LinearSRGBColorSpace,
   Mesh,
   MeshBasicMaterial,
   MeshStandardMaterial,
@@ -104,6 +106,28 @@ function smooth(t: number): number {
   return c * c * (3 - 2 * c);
 }
 
+/** Soft round falloff. Overlapping splats blend into a ribbon instead of tiles. */
+function makeScentTexture(): CanvasTexture {
+  const size = 128;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('no 2d context');
+  const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
+  gradient.addColorStop(0, 'rgba(255,255,255,1)');
+  gradient.addColorStop(0.12, 'rgba(255,255,255,0.82)');
+  gradient.addColorStop(0.3, 'rgba(255,255,255,0.28)');
+  gradient.addColorStop(0.55, 'rgba(255,255,255,0.06)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, size, size);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = LinearSRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 export class WorldView {
   readonly canvas: HTMLCanvasElement;
   private readonly renderer: WebGLRenderer;
@@ -112,6 +136,7 @@ export class WorldView {
   private readonly controls: OrbitControls;
   private readonly soilMat: MeshStandardMaterial;
   private readonly antMat: MeshStandardMaterial;
+  private readonly outlineMat: MeshBasicMaterial;
   private readonly pheroMat: MeshBasicMaterial;
   private readonly queenMat: MeshStandardMaterial;
   private readonly clipPlanes: Plane[] = [];
@@ -124,6 +149,7 @@ export class WorldView {
   private clipOn = false;
   private readonly soilMeshes: Mesh[] = [];
   private readonly antMesh: InstancedMesh;
+  private readonly outlineMesh: InstancedMesh;
   private readonly pheroMesh: InstancedMesh;
   private readonly queen: Mesh;
   private readonly queenLight: PointLight;
@@ -194,11 +220,16 @@ export class WorldView {
       clippingPlanes: this.clipPlanes,
     });
     this.antMat = new MeshStandardMaterial({
-      color: 0x4a3428,
-      roughness: 0.55,
-      metalness: 0.04,
-      emissive: 0x1a100c,
-      emissiveIntensity: 0.35,
+      color: 0xe6c79a,
+      roughness: 0.48,
+      metalness: 0.02,
+      emissive: 0x8a5a30,
+      emissiveIntensity: 0.85,
+      clippingPlanes: this.clipPlanes,
+    });
+    this.outlineMat = new MeshBasicMaterial({
+      color: 0x1a100c,
+      side: BackSide,
       clippingPlanes: this.clipPlanes,
     });
     this.queenMat = new MeshStandardMaterial({
@@ -210,17 +241,17 @@ export class WorldView {
       clippingPlanes: this.clipPlanes,
     });
     this.pheroMat = new MeshBasicMaterial({
+      map: makeScentTexture(),
       color: 0xffffff,
       transparent: true,
-      opacity: 0.72,
-      blending: AdditiveBlending,
       depthWrite: false,
+      blending: AdditiveBlending,
       toneMapped: false,
       side: DoubleSide,
       clippingPlanes: this.clipPlanes,
       polygonOffset: true,
-      polygonOffsetFactor: -2,
-      polygonOffsetUnits: -2,
+      polygonOffsetFactor: -8,
+      polygonOffsetUnits: -8,
     });
 
     this.addLights();
@@ -228,6 +259,10 @@ export class WorldView {
     this.addFood();
 
     const antGeo = createAntGeometry();
+    this.outlineMesh = new InstancedMesh(antGeo, this.outlineMat, ANT_MAX);
+    this.outlineMesh.count = 0;
+    this.outlineMesh.frustumCulled = false;
+    this.scene.add(this.outlineMesh);
     this.antMesh = new InstancedMesh(antGeo, this.antMat, ANT_MAX);
     this.antMesh.count = 0;
     this.antMesh.castShadow = true;
@@ -235,9 +270,8 @@ export class WorldView {
     this.antMesh.frustumCulled = false;
     this.scene.add(this.antMesh);
 
-    const disc = new CircleGeometry(0.72, 8);
-    disc.rotateX(-Math.PI / 2);
-    this.pheroMesh = new InstancedMesh(disc, this.pheroMat, PHERO_MAX);
+    const splat = new PlaneGeometry(1, 1);
+    this.pheroMesh = new InstancedMesh(splat, this.pheroMat, PHERO_MAX);
     this.pheroMesh.count = 0;
     this.pheroMesh.instanceColor = new InstancedBufferAttribute(new Float32Array(PHERO_MAX * 3), 3);
     this.pheroMesh.frustumCulled = false;
@@ -245,7 +279,7 @@ export class WorldView {
     this.scene.add(this.pheroMesh);
 
     this.queen = new Mesh(antGeo, this.queenMat);
-    this.queen.scale.setScalar(1.7);
+    this.queen.scale.setScalar(2.6);
     this.queen.castShadow = true;
     this.queen.visible = false;
     this.scene.add(this.queen);
@@ -320,9 +354,10 @@ export class WorldView {
       renderer.clearStencil();
     };
     this.scene.add(this.cap);
-    this.antMesh.renderOrder = 4;
-    this.pheroMesh.renderOrder = 5;
-    this.queen.renderOrder = 4;
+    this.pheroMesh.renderOrder = 3;
+    this.outlineMesh.renderOrder = 5;
+    this.antMesh.renderOrder = 6;
+    this.queen.renderOrder = 6;
 
     this.resize();
   }
@@ -421,9 +456,9 @@ export class WorldView {
   setSmell(on: boolean): void {
     if (this.smell === on) return;
     this.smell = on;
-    this.soilMat.color.set(on ? 0x8a8178 : 0xffffff);
-    this.antMat.emissive.set(on ? 0x3a2a22 : 0x1a100c);
-    this.antMat.emissiveIntensity = on ? 0.55 : 0.35;
+    this.soilMat.color.set(on ? 0x8d8680 : 0xffffff);
+    this.antMat.emissive.set(on ? 0xc47a40 : 0x8a5a30);
+    this.antMat.emissiveIntensity = on ? 1 : 0.85;
     this.pheroDirty = true;
   }
 
@@ -664,7 +699,7 @@ export class WorldView {
   }
 
   private touchClipping(): void {
-    const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.pheroMat];
+    const materials: Material[] = [this.soilMat, this.antMat, this.outlineMat, this.queenMat, this.pheroMat];
     for (const material of materials) material.needsUpdate = true;
     const brushMat = this.brush.material;
     const boxMat = this.queenBox.material;
@@ -797,56 +832,87 @@ export class WorldView {
     for (const ghost of this.ghosts.values()) {
       if (n >= ANT_MAX) break;
       const pose = this.pose(ghost, alpha);
-      const bob = Math.sin(now * 0.014 + ghost.id) * 0.012;
-      const side = ((ghost.id % 5) - 2) * 0.02;
+      const bob = Math.sin(now * 0.014 + ghost.id) * 0.02;
+      const side = ((ghost.id % 5) - 2) * 0.03;
+      const followed = ghost.id === this.followId;
+      const scale = (ghost.carrying ? 2.45 : 2.25) * (followed ? 1.06 : 1);
       this.dummy.position.set(
         pose.x + Math.cos(pose.yaw) * side,
         pose.y + bob,
         pose.z - Math.sin(pose.yaw) * side,
       );
-      this.dummy.rotation.set(0, pose.yaw, Math.sin(now * 0.016 + ghost.id) * 0.18);
-      this.dummy.scale.setScalar(ghost.carrying ? 1.45 : 1.3);
+      this.dummy.rotation.set(0, pose.yaw, Math.sin(now * 0.016 + ghost.id) * 0.12);
+      this.dummy.scale.setScalar(scale * 1.1);
+      this.dummy.updateMatrix();
+      this.outlineMesh.setMatrixAt(n, this.dummy.matrix);
+      this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.antMesh.setMatrixAt(n, this.dummy.matrix);
-      this.tint.set(ghost.carrying ? 0xc6e27a : 0xffffff);
+      this.tint.set(ghost.carrying ? 0xe4f08a : followed ? 0xfff1d0 : 0xffffff);
       this.antMesh.setColorAt(n, this.tint);
       n++;
     }
+    this.outlineMesh.count = n;
     this.antMesh.count = n;
+    this.outlineMesh.instanceMatrix.needsUpdate = true;
     this.antMesh.instanceMatrix.needsUpdate = true;
     if (this.antMesh.instanceColor) this.antMesh.instanceColor.needsUpdate = true;
   }
 
   private writePheromone(): void {
-    const threshold = this.smell ? 2 : 4;
-    const boost = this.smell ? 0.85 : 1;
-    const cam = this.camera.position;
+    const threshold = this.smell ? 0.8 : 1.6;
+    const boost = this.smell ? 0.82 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
+    const push = (
+      px: number,
+      py: number,
+      pz: number,
+      rx: number,
+      ry: number,
+      sx: number,
+      sy: number,
+      r: number,
+      g: number,
+      b: number,
+    ): boolean => {
+      if (n >= PHERO_MAX) return false;
+      this.dummy.position.set(px, py, pz);
+      this.dummy.rotation.set(rx, ry, 0);
+      this.dummy.scale.set(sx, sy, 1);
+      this.dummy.updateMatrix();
+      this.pheroMesh.setMatrixAt(n, this.dummy.matrix);
+      this.tint.setRGB(r, g, b);
+      this.pheroMesh.setColorAt(n, this.tint);
+      n += 1;
+      return true;
+    };
     for (let i = 0; i < count && n < PHERO_MAX; i++) {
       const value = this.pheroValue[i];
       if (value < threshold) continue;
       const index = this.pheroIndex[i];
       const x = index % WORLD_W;
       const y = Math.floor(index / WORLD_W) % WORLD_H;
-      const z = Math.floor(index / (WORLD_W * WORLD_H));
-      const stand = this.hasFloor(x, y, z) ? y + 0.55 : y + 0.7;
-      if (this.followId !== null) {
-        const dx = x + 0.5 - cam.x;
-        const dy = stand - cam.y;
-        const dz = z + 0.5 - cam.z;
-        if (dx * dx + dy * dy + dz * dz < 2.2) continue;
+      const z = index / (WORLD_W * WORLD_H);
+      const cx = x + 0.5;
+      const cz = Math.floor(z) + 0.5;
+      const fade = Math.min(1, value / 36) ** 0.5;
+      const width = (1.15 + 1.85 * fade) * boost;
+      const r = (0.4 + 0.55 * fade) * boost;
+      const g = (0.62 + 0.38 * fade) * boost;
+      const b = 0.12 * fade;
+      const onFloor = this.hasFloor(x, y, Math.floor(z));
+      if (onFloor) {
+        if (!push(cx, y + 0.34, cz, -Math.PI / 2, 0, width, width, r, g, b)) break;
       }
-      const heat = Math.min(1, value / 40);
-      const scale = (0.55 + 0.7 * heat) * boost;
-      this.dummy.position.set(x + 0.5, stand, z + 0.5);
-      this.dummy.rotation.set(0, 0, 0);
-      this.dummy.scale.setScalar(scale);
-      this.dummy.updateMatrix();
-      this.pheroMesh.setMatrixAt(n, this.dummy.matrix);
-      this.tint.setRGB(0.75, 1, 0.35 + 0.2 * (1 - heat));
-      this.pheroMesh.setColorAt(n, this.tint);
-      n++;
+      if (y < SURFACE_Y) {
+        const height = 0.55 + 0.7 * fade;
+        const mid = y + 0.5;
+        const ur = Math.min(1, r * 1.45);
+        const ug = Math.min(1, g * 1.35);
+        if (!push(cx, mid, cz, 0, 0, width * 0.8, height, ur, ug, b)) break;
+        if (!push(cx, mid, cz, 0, Math.PI / 2, width * 0.8, height, ur, ug, b)) break;
+      }
     }
     this.pheroMesh.count = n;
     this.pheroMesh.instanceMatrix.needsUpdate = true;
@@ -859,8 +925,8 @@ export class WorldView {
     const pose = this.pose(ghost, alpha);
     const forward = new Vector3(Math.sin(pose.yaw), 0, Math.cos(pose.yaw));
     const underground = pose.y < SURFACE_Y - 0.15;
-    const back = underground ? 1.6 : 2.8;
-    const up = underground ? 0.95 : 1.7;
+    const back = underground ? 2.05 : 3.5;
+    const up = underground ? 1.15 : 2.05;
     const desired = new Vector3(pose.x, pose.y, pose.z)
       .addScaledVector(forward, -back)
       .add(new Vector3(0, up, 0));
