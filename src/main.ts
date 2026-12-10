@@ -2,13 +2,22 @@ import './style.css';
 import {
   ANT_STRIDE,
   Reason,
-  DIG_RADIUS,
   SAVE_VERSION,
   SURFACE_Y,
   WORLD_D,
   WORLD_H,
   WORLD_W,
 } from './sim/constants';
+import {
+  DIG_BLOCK_RADIUS,
+  aimDig,
+  facePoint,
+  spawnDigger,
+  stepDigger,
+  type DiggerPose,
+  type VoxelWorld,
+} from './sim/digger';
+import { chooseQueenCell } from './sim/queenTarget';
 import type { OutMsg } from './sim/protocol';
 import type { StringKey } from './i18n';
 import { translate, type Lang } from './i18n';
@@ -53,6 +62,7 @@ hud.innerHTML = `
     <div class="panel tools">
       <button type="button" id="tool-dig"></button>
       <button type="button" id="tool-queen"></button>
+      <button type="button" id="view-mode"></button>
       <button type="button" id="speed-1">1×</button>
       <button type="button" id="speed-4">4×</button>
       <button type="button" id="clip"></button>
@@ -62,6 +72,7 @@ hud.innerHTML = `
     </div>
     <p class="hint" id="hint"></p>
   </div>
+  <div id="crosshair"></div>
   <div id="fps">— fps</div>
   <div id="hover-note"></div>
   <div id="toast"></div>
@@ -85,6 +96,7 @@ const el = {
   cardDetach: must<HTMLElement>('#card-detach'),
   dig: must<HTMLButtonElement>('#tool-dig'),
   queen: must<HTMLButtonElement>('#tool-queen'),
+  view: must<HTMLButtonElement>('#view-mode'),
   speed1: must<HTMLButtonElement>('#speed-1'),
   speed4: must<HTMLButtonElement>('#speed-4'),
   clip: must<HTMLButtonElement>('#clip'),
@@ -103,6 +115,12 @@ const worker = new Worker(new URL('./worker/sim.worker.ts', import.meta.url), { 
 
 let lang: Lang = loadLang();
 let mode: 'dig' | 'queen' = 'dig';
+let viewMode: 'digger' | 'orbit' = 'digger';
+let firstPerson = false;
+let pose: DiggerPose | null = null;
+const held = new Set<string>();
+let digHeld = false;
+let jumpQueued = false;
 let speed: 1 | 4 = 1;
 let clip = false;
 let axis: 'x' | 'y' | 'z' = 'y';
@@ -111,16 +129,14 @@ let solid: Uint8Array | null = null;
 let seed = 1;
 let ready = false;
 let following = false;
-let digging = false;
 let resetArmed = false;
 let saveTimer = 0;
 let toastTimer = 0;
 let lastDigAt = 0;
-let lastDigX = 0;
-let lastDigY = 0;
-let lastDigZ = 0;
+let lastBedrock = '';
 let frames = 0;
 let fpsMark = performance.now();
+let lastStep = performance.now();
 
 el.clipRange.value = String((SURFACE_Y - 0.45) / WORLD_H);
 
@@ -158,17 +174,20 @@ function rejectKey(reason: string | undefined): StringKey {
   }
 }
 
+function voxelWorld(): VoxelWorld | null {
+  if (!solid) return null;
+  return { w: WORLD_W, h: WORLD_H, d: WORLD_D, solid };
+}
+
 function sendDig(x: number, y: number, z: number): void {
   const now = performance.now();
-  const dx = x - lastDigX;
-  const dy = y - lastDigY;
-  const dz = z - lastDigZ;
-  if (now - lastDigAt < 40 && dx * dx + dy * dy + dz * dz < 0.16) return;
+  if (now - lastDigAt < 120) return;
   lastDigAt = now;
-  lastDigX = x;
-  lastDigY = y;
-  lastDigZ = z;
-  worker.postMessage({ type: 'dig', x, y, z, radius: DIG_RADIUS });
+  worker.postMessage({ type: 'dig', x, y, z, radius: DIG_BLOCK_RADIUS });
+}
+
+function clampPitch(value: number): number {
+  return Math.min(1.15, Math.max(-1.5, value));
 }
 
 function showQueenHover(preview: QueenPreview | null): void {
@@ -200,6 +219,7 @@ function renderChrome(): void {
   el.status.textContent = queen ? t('statusLive') : t('statusIdle');
   el.dig.textContent = t('dig');
   el.queen.textContent = t('queen');
+  el.view.textContent = viewMode === 'digger' ? t('overview') : t('digger');
   el.clip.textContent = t('section');
   el.axis.textContent = axis.toUpperCase();
   el.clipLabel.textContent = t('section');
@@ -212,9 +232,12 @@ function renderChrome(): void {
   el.speed1.classList.toggle('active', speed === 1);
   el.speed4.classList.toggle('active', speed === 4);
   el.clip.classList.toggle('active', clip);
-  el.hint.textContent = following ? t('hintFollow') : queen ? t('hintLive') : t('hintIdle');
-  document.body.classList.toggle('mode-dig', mode === 'dig' && !following);
-  document.body.classList.toggle('mode-queen', mode === 'queen' && !following);
+  el.hint.textContent = t(
+    following ? 'hintFollow' : viewMode === 'orbit' ? 'hintOrbit' : mode === 'queen' ? 'hintQueen' : 'hintDigger',
+  );
+  document.body.classList.toggle('mode-digger', viewMode === 'digger' && !following);
+  document.body.classList.toggle('mode-orbit', viewMode === 'orbit' && !following);
+  document.body.classList.toggle('mode-queen', mode === 'queen' && viewMode === 'digger' && !following);
   document.body.classList.toggle('following', following);
   el.card.classList.toggle('hidden', !following);
   world.setClip(clip, axis, Number(el.clipRange.value));
@@ -271,18 +294,55 @@ function scheduleSave(): void {
 function detach(): void {
   if (!following) return;
   following = false;
-  digging = false;
   world.follow(null);
   world.setSmell(false);
   showQueenHover(null);
   renderChrome();
 }
 
+function setView(next: 'digger' | 'orbit'): void {
+  if (next === viewMode) return;
+  viewMode = next;
+  digHeld = false;
+  if (next === 'orbit') {
+    document.exitPointerLock();
+    world.leaveDigger(pose);
+  } else {
+    detach();
+    world.hideHover();
+    showQueenHover(null);
+  }
+  renderChrome();
+}
+
 function setMode(next: 'dig' | 'queen'): void {
   mode = next;
   showQueenHover(null);
-  detach();
+  if (following) detach();
+  if (next === 'queen' && viewMode === 'orbit') {
+    setView('digger');
+    return;
+  }
   renderChrome();
+}
+
+function placeFromAim(): void {
+  const voxels = voxelWorld();
+  if (!pose || !voxels) return;
+  if (queen) {
+    toast(t('reject_occupied'));
+    return;
+  }
+  const aim = aimDig(pose, voxels);
+  if (aim.reason === 'none') return;
+  const face = facePoint(aim);
+  const choice = chooseQueenCell(voxels.solid, face.x, face.y, face.z, aim.nx, aim.ny, aim.nz);
+  showQueenHover(world.previewQueen(face.x, face.y, face.z, aim.nx, aim.ny, aim.nz));
+  if (!choice.ok || !choice.cell) {
+    toast(t(rejectKey(choice.reason ?? undefined)));
+    return;
+  }
+  worker.postMessage({ type: 'placeQueen', x: choice.cell.x, y: choice.cell.y, z: choice.cell.z });
 }
 
 function setSpeed(next: 1 | 4): void {
@@ -305,6 +365,7 @@ el.lang.addEventListener('click', () => {
 });
 el.dig.addEventListener('click', () => setMode('dig'));
 el.queen.addEventListener('click', () => setMode('queen'));
+el.view.addEventListener('click', () => setView(viewMode === 'digger' ? 'orbit' : 'digger'));
 el.speed1.addEventListener('click', () => setSpeed(1));
 el.speed4.addEventListener('click', () => setSpeed(4));
 el.clip.addEventListener('click', () => {
@@ -334,12 +395,45 @@ el.reset.addEventListener('click', () => {
   seed = freshSeed();
   queen = null;
   solid = null;
+  pose = null;
+  firstPerson = false;
+  digHeld = false;
+  document.exitPointerLock();
   detach();
   worker.postMessage({ type: 'reset', seed });
   renderChrome();
 });
 
+function hudTarget(target: EventTarget | null): boolean {
+  return target instanceof Element && Boolean(target.closest('button, input, label, a'));
+}
+
 window.addEventListener('keydown', (event) => {
+  if (event.code === 'Tab') {
+    event.preventDefault();
+    if (!event.repeat) setView(viewMode === 'digger' ? 'orbit' : 'digger');
+    return;
+  }
+  if (event.code === 'KeyV' && !event.repeat && viewMode === 'digger') {
+    firstPerson = !firstPerson;
+    renderChrome();
+    return;
+  }
+  if (event.code === 'Space') {
+    event.preventDefault();
+    if (!event.repeat) jumpQueued = true;
+  }
+  if (
+    event.code === 'KeyW' ||
+    event.code === 'KeyA' ||
+    event.code === 'KeyS' ||
+    event.code === 'KeyD' ||
+    event.code.startsWith('Arrow')
+  ) {
+    event.preventDefault();
+    held.add(event.code);
+    return;
+  }
   if (event.key === 'Escape') detach();
   else if (event.key === '1') setMode('dig');
   else if (event.key === '2') setMode('queen');
@@ -353,57 +447,49 @@ window.addEventListener('keydown', (event) => {
   }
 });
 
+window.addEventListener('keyup', (event) => {
+  held.delete(event.code);
+});
+
+window.addEventListener('mousemove', (event) => {
+  if (!pose || viewMode !== 'digger' || document.pointerLockElement !== canvas) return;
+  pose.yaw += event.movementX * 0.0023;
+  pose.pitch = clampPitch(pose.pitch - event.movementY * 0.002);
+});
+
+document.addEventListener('pointerlockchange', () => {
+  document.body.classList.toggle('pointer-lock', document.pointerLockElement === canvas);
+});
+
+window.addEventListener('mousedown', (event) => {
+  if (viewMode !== 'digger' || event.button !== 0 || hudTarget(event.target)) return;
+  if (mode === 'queen') placeFromAim();
+  else digHeld = true;
+  if (document.pointerLockElement !== canvas) {
+    const lock = canvas.requestPointerLock();
+    if (lock && typeof (lock as Promise<void>).catch === 'function') {
+      void (lock as Promise<void>).catch(() => undefined);
+    }
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  digHeld = false;
+});
+
 canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
-canvas.addEventListener('pointermove', (event) => {
-  if (following) {
-    world.hideHover();
-    showQueenHover(null);
-    return;
-  }
-  const hit = world.raycast(event.clientX, event.clientY);
-  showQueenHover(world.setHover(mode, hit));
-  if (digging && mode === 'dig' && hit) sendDig(hit.point.x, hit.point.y, hit.point.z);
-});
-
 canvas.addEventListener('pointerdown', (event) => {
-  if (event.button !== 0) return;
+  if (viewMode !== 'orbit' || event.button !== 0 || following) return;
   const antId = world.pickAnt(event.clientX, event.clientY);
-  if (antId !== null && queen) {
-    following = true;
-    digging = false;
-    world.follow(antId);
-    world.setSmell(true);
-    world.hideHover();
-    renderChrome();
-    return;
-  }
-  if (following) return;
-  const hit = world.raycast(event.clientX, event.clientY);
-  if (!hit) return;
-  if (mode === 'queen') {
-    const preview = world.setHover('queen', hit);
-    showQueenHover(preview);
-    if (!preview || !preview.ok) {
-      toast(t(rejectKey(preview?.reason ?? undefined)));
-      return;
-    }
-    worker.postMessage({ type: 'placeQueen', x: preview.x, y: preview.y, z: preview.z });
-    return;
-  }
-  digging = true;
-  canvas.setPointerCapture(event.pointerId);
-  sendDig(hit.point.x, hit.point.y, hit.point.z);
-});
-
-canvas.addEventListener('pointerup', () => {
-  digging = false;
-});
-canvas.addEventListener('pointerleave', () => {
-  if (!digging) {
-    world.hideHover();
-    showQueenHover(null);
-  }
+  if (antId === null || !queen) return;
+  following = true;
+  digHeld = false;
+  world.follow(antId);
+  world.setSmell(true);
+  world.hideHover();
+  world.setAimBlock(null, 0, 0, 0, false);
+  renderChrome();
 });
 
 window.addEventListener('resize', () => world.resize());
@@ -417,6 +503,8 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     queen = msg.queen ? { x: msg.queen[0], y: msg.queen[1], z: msg.queen[2] } : null;
     world.setSolid(msg.solid);
     world.setQueen(queen);
+    const voxels = voxelWorld();
+    if (voxels) pose = spawnDigger(voxels, SURFACE_Y);
     loading.classList.add('hidden');
     el.food.textContent = String(msg.foodCollected);
     el.ants.textContent = queen ? '50' : '0';
@@ -471,6 +559,74 @@ worker.postMessage({
 
 renderChrome();
 
+function steerDigger(now: number): void {
+  const voxels = voxelWorld();
+  if (!pose || !voxels) return;
+  const dt = Math.min(0.05, Math.max(0, (now - lastStep) / 1000));
+  lastStep = now;
+  if (viewMode === 'digger' && !following) {
+    const look = 1.7 * dt;
+    if (held.has('ArrowLeft')) pose.yaw -= look;
+    if (held.has('ArrowRight')) pose.yaw += look;
+    if (held.has('ArrowUp')) pose.pitch = clampPitch(pose.pitch + look);
+    if (held.has('ArrowDown')) pose.pitch = clampPitch(pose.pitch - look);
+    const forward = (held.has('KeyW') ? 1 : 0) - (held.has('KeyS') ? 1 : 0);
+    const strafe = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0);
+    pose = stepDigger(pose, { forward, strafe, jump: jumpQueued }, dt, voxels);
+    jumpQueued = false;
+    world.syncDigger(pose, true, firstPerson, forward !== 0 || strafe !== 0);
+    const aim = aimDig(pose, voxels);
+    placeCrosshair(aim);
+    if (mode === 'queen') {
+      world.setAimBlock(null, 0, 0, 0, false);
+      if (aim.reason === 'none') {
+        world.hideHover();
+        showQueenHover(null);
+      } else {
+        const face = facePoint(aim);
+        showQueenHover(world.previewQueen(face.x, face.y, face.z, aim.nx, aim.ny, aim.nz));
+      }
+    } else {
+      world.hideHover();
+      if (aim.reason === 'none') world.setAimBlock(null, 0, 0, 0, false);
+      else world.setAimBlock({ x: aim.x, y: aim.y, z: aim.z }, aim.nx, aim.ny, aim.nz, !aim.ok);
+      if (digHeld && aim.ok) sendDig(aim.x + 0.5, aim.y + 0.5, aim.z + 0.5);
+      if (digHeld && aim.reason === 'bedrock') {
+        const key = `${aim.x},${aim.y},${aim.z}`;
+        if (lastBedrock !== key) {
+          lastBedrock = key;
+          toast(t('digBedrock'));
+        }
+      } else {
+        lastBedrock = '';
+      }
+    }
+    return;
+  }
+  world.syncDigger(pose, false, false, false);
+  world.setAimBlock(null, 0, 0, 0, false);
+  placeCrosshair(null);
+}
+
+function placeCrosshair(aim: { x: number; y: number; z: number; nx: number; ny: number; nz: number; reason: string | null } | null): void {
+  const node = document.getElementById('crosshair');
+  if (!node) return;
+  if (!aim || aim.reason === 'none' || viewMode !== 'digger') {
+    node.style.left = '50%';
+    node.style.top = '50%';
+    return;
+  }
+  const face = facePoint({ ...aim, ok: true, dist: 0, reason: null });
+  const screen = world.project(face.x, face.y, face.z);
+  if (!screen) {
+    node.style.left = '50%';
+    node.style.top = '50%';
+    return;
+  }
+  node.style.left = `${screen.x}px`;
+  node.style.top = `${screen.y}px`;
+}
+
 function frame(now: number): void {
   frames += 1;
   if (now - fpsMark >= 500) {
@@ -479,6 +635,7 @@ function frame(now: number): void {
     frames = 0;
     fpsMark = now;
   }
+  steerDigger(now);
   world.frame(now);
   requestAnimationFrame(frame);
 }
