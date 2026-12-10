@@ -50,6 +50,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createAntGeometry } from './antGeometry';
 import { buildIsosurface } from './marchingCubes';
 import { sectionVoidCells } from './sectionVoids';
+import { DIGGER_EYE, lookVector } from '../sim/digger';
 import { chooseQueenCell } from '../sim/queenTarget';
 import type { QueenReject } from '../sim/simulation';
 import {
@@ -198,6 +199,12 @@ export class WorldView {
   private readonly queenEdge: LineSegments;
   private readonly queenMark: Mesh;
   private readonly voidMesh: InstancedMesh;
+  private readonly digger: Group;
+  private readonly aimBox: Mesh;
+  private pilot = false;
+  private pilotFirst = false;
+  private pilotMoving = false;
+  private pilotPose: { x: number; y: number; z: number; yaw: number; pitch: number } | null = null;
   private readonly dummy = new Object3D();
   private readonly pointer = new Vector2();
   private readonly caster = new Raycaster();
@@ -418,6 +425,26 @@ export class WorldView {
     this.voidMesh.visible = false;
     this.scene.add(this.voidMesh);
 
+    this.digger = this.makeDigger();
+    this.digger.visible = false;
+    this.scene.add(this.digger);
+    this.aimBox = new Mesh(
+      new PlaneGeometry(0.86, 0.86),
+      new MeshBasicMaterial({
+        color: 0xf0c36a,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        side: DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -3,
+        polygonOffsetUnits: -3,
+      }),
+    );
+    this.aimBox.visible = false;
+    this.aimBox.renderOrder = 6;
+    this.scene.add(this.aimBox);
+
     const stencilBase = (): MeshBasicMaterial => {
       const material = new MeshBasicMaterial();
       material.depthWrite = false;
@@ -625,6 +652,154 @@ export class WorldView {
     group.visible = this.clipOn;
   }
 
+  /** Digger pose for this frame. `pilot` means the digger camera is in control. */
+  syncDigger(
+    pose: { x: number; y: number; z: number; yaw: number; pitch: number },
+    pilot: boolean,
+    firstPerson: boolean,
+    moving: boolean,
+  ): void {
+    this.pilotPose = pose;
+    this.pilot = pilot;
+    this.pilotFirst = firstPerson;
+    this.pilotMoving = moving;
+    if (pilot) this.controls.enabled = false;
+  }
+
+  leaveDigger(pose: { x: number; y: number; z: number } | null): void {
+    this.pilot = false;
+    this.pilotFirst = false;
+    this.aimBox.visible = false;
+    this.hideQueenPreview();
+    this.digger.visible = pose !== null;
+    this.camera.near = 0.08;
+    this.camera.fov = 42;
+    this.camera.updateProjectionMatrix();
+    this.controls.enabled = true;
+    if (pose) {
+      this.controls.target.set(pose.x, pose.y + 0.4, pose.z);
+      this.camera.position.set(pose.x + 11, pose.y + 9, pose.z + 13);
+      this.look.copy(this.controls.target);
+      this.controls.update();
+    }
+  }
+
+  setAimBlock(
+    cell: { x: number; y: number; z: number } | null,
+    nx: number,
+    ny: number,
+    nz: number,
+    blocked: boolean,
+  ): void {
+    if (!cell) {
+      this.aimBox.visible = false;
+      return;
+    }
+    this.aimBox.visible = true;
+    this.aimBox.position.set(cell.x + 0.5 + nx * 0.52, cell.y + 0.5 + ny * 0.52, cell.z + 0.5 + nz * 0.52);
+    const out = this.aimBox.position.clone();
+    out.x += nx;
+    out.y += ny;
+    out.z += nz;
+    this.aimBox.lookAt(out);
+    const material = this.aimBox.material as MeshBasicMaterial;
+    material.color.set(blocked ? 0xe15a48 : 0xf0c36a);
+  }
+
+  /** Pixel position of a world point on the canvas, after the digger camera is applied. */
+  project(x: number, y: number, z: number): { x: number; y: number } | null {
+    if (this.pilot && this.pilotPose) this.updateDiggerCamera(this.pilotPose, this.pilotFirst);
+    this.projected.set(x, y, z).project(this.camera);
+    if (this.projected.z < -1 || this.projected.z > 1) return null;
+    const rect = this.canvas.getBoundingClientRect();
+    return {
+      x: (this.projected.x * 0.5 + 0.5) * rect.width + rect.left,
+      y: (-this.projected.y * 0.5 + 0.5) * rect.height + rect.top,
+    };
+  }
+
+  previewQueen(px: number, py: number, pz: number, nx: number, ny: number, nz: number): QueenPreview | null {
+    return this.setHover('queen', { point: new Vector3(px, py, pz), normal: new Vector3(nx, ny, nz) });
+  }
+
+  private makeDigger(): Group {
+    const suit = new MeshStandardMaterial({
+      color: 0xf0b254,
+      roughness: 0.48,
+      metalness: 0.05,
+      emissive: 0x8a4e12,
+      emissiveIntensity: 0.35,
+    });
+    const dark = new MeshStandardMaterial({ color: 0x2c241c, roughness: 0.72 });
+    const visor = new MeshStandardMaterial({
+      color: 0x1a3e58,
+      roughness: 0.18,
+      metalness: 0.35,
+      emissive: 0x2aa0d0,
+      emissiveIntensity: 1.1,
+    });
+    const group = new Group();
+    const body = new Mesh(new CylinderGeometry(0.18, 0.2, 0.3, 8), suit);
+    body.position.y = 0.34;
+    const head = new Mesh(new SphereGeometry(0.13, 10, 8), suit);
+    head.position.y = 0.6;
+    const glass = new Mesh(new BoxGeometry(0.18, 0.08, 0.04), visor);
+    glass.position.set(0, 0.62, 0.11);
+    const pack = new Mesh(new BoxGeometry(0.16, 0.16, 0.08), dark);
+    pack.position.set(0, 0.38, -0.14);
+    group.add(body, head, glass, pack);
+    for (const side of [-1, 1]) {
+      const leg = new Mesh(new CylinderGeometry(0.04, 0.05, 0.2, 6), dark);
+      leg.position.set(side * 0.07, 0.1, 0);
+      group.add(leg);
+    }
+    return group;
+  }
+
+  private updateDiggerCamera(
+    pose: { x: number; y: number; z: number; yaw: number; pitch: number },
+    firstPerson: boolean,
+  ): void {
+    const dir = lookVector(pose.yaw, pose.pitch);
+    const eye = new Vector3(pose.x, pose.y + DIGGER_EYE, pose.z);
+    const lookDir = new Vector3(dir.x, dir.y, dir.z);
+    this.camera.near = firstPerson ? 0.04 : 0.08;
+    this.camera.fov = firstPerson ? 70 : 56;
+    this.camera.updateProjectionMatrix();
+    if (firstPerson) {
+      this.camera.position.copy(eye);
+      this.camera.lookAt(eye.clone().add(lookDir));
+      return;
+    }
+    const forward = new Vector3(Math.sin(pose.yaw), 0, Math.cos(pose.yaw));
+    const steep = lookDir.y < -0.55;
+    const focus = new Vector3(
+      pose.x + forward.x * (steep ? 0.15 : 1.35),
+      Math.max(pose.y - 0.4, pose.y + 0.42 + Math.min(0, lookDir.y) * 2.2),
+      pose.z + forward.z * (steep ? 0.15 : 1.35),
+    );
+    const desired = eye.clone().addScaledVector(forward, -4.2).add(new Vector3(0, steep ? 2.6 : 2.05, 0));
+    let resolved = this.pullCameraClear(eye, desired, 1.2, true);
+    if (resolved.distanceTo(eye) < 1.8) {
+      const overhead = this.shaftOverlook(pose.x, pose.y, pose.z);
+      if (overhead) resolved = overhead;
+    }
+    this.camera.position.copy(resolved);
+    this.camera.lookAt(focus);
+  }
+
+  /** A clear spot above a narrow shaft, so the third-person view is not inside the soil. */
+  private shaftOverlook(x: number, y: number, z: number): Vector3 | null {
+    let best: Vector3 | null = null;
+    for (let step = 1; step <= 16; step++) {
+      const py = y + step * 0.5;
+      if (this.cameraBlocked(new Vector3(x, py, z))) continue;
+      best = new Vector3(x + 0.85, py + 1.15, z + 0.85);
+      if (!this.cameraBlocked(best) && py >= SURFACE_Y) return best;
+    }
+    return best && !this.cameraBlocked(best) ? best : null;
+  }
+
   follow(id: number | null): void {
     this.followId = id;
     this.camera.near = id === null ? 0.08 : 0.03;
@@ -739,8 +914,18 @@ export class WorldView {
       this.queen.rotation.y = now * 0.0004;
       this.queen.position.y = this.queenBaseY + Math.sin(now * 0.003) * 0.012;
     }
-    if (this.followId !== null) this.updateFollow(alpha);
-    else this.controls.update();
+    if (this.pilotPose) {
+      const bob = this.pilot && this.pilotMoving ? Math.sin(now * 0.014) * 0.025 : 0;
+      this.digger.position.set(this.pilotPose.x, this.pilotPose.y + bob + 0.04, this.pilotPose.z);
+      this.digger.rotation.y = this.pilotPose.yaw;
+      this.digger.visible = !(this.pilot && this.pilotFirst);
+    }
+    if (this.pilot && this.pilotPose) this.updateDiggerCamera(this.pilotPose, this.pilotFirst);
+    else if (this.followId !== null) this.updateFollow(alpha);
+    else {
+      this.controls.enabled = true;
+      this.controls.update();
+    }
     this.renderer.render(this.scene, this.camera);
   }
 
