@@ -14,6 +14,7 @@ import {
   DecrementWrapStencilOp,
   DirectionalLight,
   DoubleSide,
+  EdgesGeometry,
   FrontSide,
   Group,
   IncrementWrapStencilOp,
@@ -22,6 +23,8 @@ import {
   HemisphereLight,
   InstancedBufferAttribute,
   InstancedMesh,
+  LineBasicMaterial,
+  LineSegments,
   LinearSRGBColorSpace,
   Mesh,
   MeshBasicMaterial,
@@ -46,6 +49,9 @@ import {
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createAntGeometry } from './antGeometry';
 import { buildIsosurface } from './marchingCubes';
+import { sectionVoidCells } from './sectionVoids';
+import { chooseQueenCell } from '../sim/queenTarget';
+import type { QueenReject } from '../sim/simulation';
 import {
   ANT_STRIDE,
   DIG_RADIUS,
@@ -59,6 +65,7 @@ import {
 const CHUNK = 8;
 const PHERO_MAX = 7000;
 const ANT_MAX = 64;
+const VOID_MAX = 2048;
 
 export interface RayHit {
   point: Vector3;
@@ -69,6 +76,14 @@ export interface HoverCell {
   x: number;
   y: number;
   z: number;
+}
+
+export interface QueenPreview {
+  x: number;
+  y: number;
+  z: number;
+  ok: boolean;
+  reason: QueenReject | null;
 }
 
 interface Ghost {
@@ -107,6 +122,28 @@ function smooth(t: number): number {
 }
 
 /** Soft round falloff. Overlapping splats blend into a ribbon instead of tiles. */
+/** Dark opening with a bright rim, so a one-cell shaft reads on the cut. */
+function makeVoidTexture(): CanvasTexture {
+  const size = 64;
+  const canvas = document.createElement('canvas');
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) throw new Error('no 2d context');
+  ctx.fillStyle = '#120c09';
+  ctx.fillRect(0, 0, size, size);
+  ctx.strokeStyle = '#f0c36a';
+  ctx.lineWidth = 5;
+  ctx.strokeRect(3.5, 3.5, size - 7, size - 7);
+  ctx.strokeStyle = '#ffe7a8';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(6, 6, size - 12, size - 12);
+  const texture = new CanvasTexture(canvas);
+  texture.colorSpace = LinearSRGBColorSpace;
+  texture.needsUpdate = true;
+  return texture;
+}
+
 function makeScentTexture(): CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -147,6 +184,8 @@ export class WorldView {
   private readonly stencilBack: MeshBasicMaterial;
   private readonly stencilFront: MeshBasicMaterial;
   private clipOn = false;
+  private clipAxis: 'x' | 'y' | 'z' = 'y';
+  private clipCut = 0;
   private readonly soilMeshes: Mesh[] = [];
   private readonly antMesh: InstancedMesh;
   private readonly outlineMesh: InstancedMesh;
@@ -156,6 +195,9 @@ export class WorldView {
   private readonly queenLight: PointLight;
   private readonly brush: Mesh;
   private readonly queenBox: Mesh;
+  private readonly queenEdge: LineSegments;
+  private readonly queenMark: Mesh;
+  private readonly voidMesh: InstancedMesh;
   private readonly dummy = new Object3D();
   private readonly pointer = new Vector2();
   private readonly caster = new Raycaster();
@@ -312,18 +354,69 @@ export class WorldView {
     this.brush.visible = false;
     this.scene.add(this.brush);
 
+    const queenGeo = new BoxGeometry(0.92, 0.92, 0.92);
     this.queenBox = new Mesh(
-      new BoxGeometry(0.92, 0.92, 0.92),
+      queenGeo,
       new MeshBasicMaterial({
-        color: 0x9be27a,
+        color: 0x8ee07a,
         transparent: true,
-        opacity: 0.35,
+        opacity: 0.4,
         depthWrite: false,
+        depthTest: false,
         clippingPlanes: this.clipPlanes,
       }),
     );
     this.queenBox.visible = false;
+    this.queenBox.renderOrder = 8;
     this.scene.add(this.queenBox);
+    this.queenEdge = new LineSegments(
+      new EdgesGeometry(queenGeo),
+      new LineBasicMaterial({
+        color: 0x8ee07a,
+        depthTest: false,
+        clippingPlanes: this.clipPlanes,
+      }),
+    );
+    this.queenEdge.visible = false;
+    this.queenEdge.renderOrder = 9;
+    this.scene.add(this.queenEdge);
+    this.queenMark = new Mesh(
+      new CircleGeometry(0.34, 20),
+      new MeshBasicMaterial({
+        color: 0x8ee07a,
+        transparent: true,
+        opacity: 0.9,
+        depthWrite: false,
+        side: DoubleSide,
+        clippingPlanes: this.clipPlanes,
+        polygonOffset: true,
+        polygonOffsetFactor: -4,
+        polygonOffsetUnits: -4,
+      }),
+    );
+    this.queenMark.visible = false;
+    this.queenMark.renderOrder = 8;
+    this.scene.add(this.queenMark);
+    this.voidMesh = new InstancedMesh(
+      new PlaneGeometry(1, 1),
+      new MeshBasicMaterial({
+        map: makeVoidTexture(),
+        color: 0xffffff,
+        transparent: true,
+        depthWrite: false,
+        toneMapped: false,
+        side: DoubleSide,
+        polygonOffset: true,
+        polygonOffsetFactor: -6,
+        polygonOffsetUnits: -6,
+      }),
+      VOID_MAX,
+    );
+    this.voidMesh.count = 0;
+    this.voidMesh.frustumCulled = false;
+    this.voidMesh.renderOrder = 4;
+    this.voidMesh.visible = false;
+    this.scene.add(this.voidMesh);
 
     const stencilBase = (): MeshBasicMaterial => {
       const material = new MeshBasicMaterial();
@@ -349,7 +442,7 @@ export class WorldView {
     this.cap = new Mesh(
       new PlaneGeometry(96, 96),
       new MeshStandardMaterial({
-        color: 0x8d5e3c,
+        color: 0x5c3d2a,
         roughness: 1,
         metalness: 0,
         side: DoubleSide,
@@ -386,6 +479,7 @@ export class WorldView {
   setSolid(solid: Uint8Array<ArrayBufferLike>): void {
     this.solid = solid;
     this.rebuildAll();
+    this.syncSectionVoids();
   }
 
   applyDig(cells: number[]): void {
@@ -393,6 +487,7 @@ export class WorldView {
       if (index >= 0 && index < this.solid.length) this.solid[index] = 0;
     }
     this.rebuildCells(cells);
+    this.syncSectionVoids();
   }
 
   setQueen(cell: HoverCell | null): void {
@@ -483,12 +578,15 @@ export class WorldView {
       if (this.clipPlanes.length === 0) this.clipPlanes.push(this.plane);
       const span = axis === 'x' ? WORLD_W : axis === 'y' ? WORLD_H : WORLD_D;
       const cut = span * Math.min(1, Math.max(0, amount));
+      this.clipAxis = axis;
+      this.clipCut = cut;
       const normal = axis === 'x' ? new Vector3(-1, 0, 0) : axis === 'y' ? new Vector3(0, -1, 0) : new Vector3(0, 0, -1);
       const point = new Vector3(axis === 'x' ? cut : 0, axis === 'y' ? cut : 0, axis === 'z' ? cut : 0);
       this.plane.setFromNormalAndCoplanarPoint(normal, point);
       this.orientCap();
     }
     this.clipOn = enabled;
+    this.syncSectionVoids();
     this.cap.visible = enabled;
     for (const [key, group] of this.stencilGroups) {
       const soil = this.chunks.get(key);
@@ -538,31 +636,48 @@ export class WorldView {
     }
   }
 
-  setHover(mode: 'dig' | 'queen', hit: RayHit | null): HoverCell | null {
+  setHover(mode: 'dig' | 'queen', hit: RayHit | null): QueenPreview | null {
     if (mode === 'dig') {
-      this.queenBox.visible = false;
+      this.hideQueenPreview();
       this.brush.visible = hit !== null;
       if (hit) this.brush.position.copy(hit.point);
       return null;
     }
     this.brush.visible = false;
     if (!hit) {
-      this.queenBox.visible = false;
+      this.hideQueenPreview();
       return null;
     }
-    const cell = this.cellFromHit(hit);
-    if (!cell || !this.queenCellOk(cell)) {
-      this.queenBox.visible = false;
-      return null;
-    }
-    this.queenBox.position.set(cell.x + 0.5, cell.y + 0.45, cell.z + 0.5);
-    this.queenBox.visible = true;
-    return cell;
+    const choice = chooseQueenCell(
+      this.solid,
+      hit.point.x,
+      hit.point.y,
+      hit.point.z,
+      hit.normal.x,
+      hit.normal.y,
+      hit.normal.z,
+    );
+    const occupied = this.queen.visible;
+    const ok = choice.ok && !occupied;
+    const reason: QueenReject | null = occupied ? 'occupied' : choice.reason;
+    this.paintQueenPreview(ok, choice.cell, hit);
+    if (!choice.cell) return { x: -1, y: -1, z: -1, ok: false, reason: reason ?? 'bounds' };
+    return { x: choice.cell.x, y: choice.cell.y, z: choice.cell.z, ok, reason };
   }
 
   hideHover(): void {
     this.brush.visible = false;
-    this.queenBox.visible = false;
+    this.hideQueenPreview();
+  }
+
+  /** The queen just moved in, so a green preview must not stay green. */
+  markHoverOccupied(): void {
+    if (!this.queenBox.visible && !this.queenMark.visible) return;
+    const color = 0xe15a48;
+    (this.queenBox.material as MeshBasicMaterial).color.set(color);
+    (this.queenEdge.material as LineBasicMaterial).color.set(color);
+    (this.queenMark.material as MeshBasicMaterial).color.set(color);
+    (this.queenBox.material as MeshBasicMaterial).opacity = 0.3;
   }
 
   raycast(clientX: number, clientY: number): RayHit | null {
@@ -716,10 +831,82 @@ export class WorldView {
   private touchClipping(): void {
     const materials: Material[] = [this.soilMat, this.antMat, this.outlineMat, this.queenMat, this.pheroMat];
     for (const material of materials) material.needsUpdate = true;
-    const brushMat = this.brush.material;
-    const boxMat = this.queenBox.material;
-    if (!Array.isArray(brushMat)) brushMat.needsUpdate = true;
-    if (!Array.isArray(boxMat)) boxMat.needsUpdate = true;
+    for (const mesh of [this.brush, this.queenBox, this.queenEdge, this.queenMark]) {
+      const material = mesh.material;
+      if (!Array.isArray(material)) material.needsUpdate = true;
+    }
+  }
+
+  private hideQueenPreview(): void {
+    this.queenBox.visible = false;
+    this.queenEdge.visible = false;
+    this.queenMark.visible = false;
+  }
+
+  private paintQueenPreview(ok: boolean, cell: { x: number; y: number; z: number } | null, hit: RayHit): void {
+    const color = ok ? 0x8ee07a : 0xe15a48;
+    const boxMat = this.queenBox.material as MeshBasicMaterial;
+    const edgeMat = this.queenEdge.material as LineBasicMaterial;
+    const markMat = this.queenMark.material as MeshBasicMaterial;
+    boxMat.color.set(color);
+    edgeMat.color.set(color);
+    markMat.color.set(color);
+    boxMat.opacity = ok ? 0.5 : 0.48;
+    if (cell) {
+      this.queenBox.position.set(cell.x + 0.5, cell.y + 0.45, cell.z + 0.5);
+      this.queenEdge.position.copy(this.queenBox.position);
+      this.queenBox.visible = true;
+      this.queenEdge.visible = true;
+    } else {
+      this.queenBox.visible = false;
+      this.queenEdge.visible = false;
+    }
+    this.queenMark.position.copy(hit.point).addScaledVector(hit.normal, 0.07);
+    this.queenMark.lookAt(this.queenMark.position.clone().add(hit.normal));
+    this.queenMark.visible = true;
+  }
+
+  private syncSectionVoids(): void {
+    if (!this.clipOn) {
+      this.voidMesh.count = 0;
+      this.voidMesh.visible = false;
+      return;
+    }
+    const cells = sectionVoidCells(
+      this.solid,
+      WORLD_W,
+      WORLD_H,
+      WORLD_D,
+      SURFACE_Y,
+      this.clipAxis,
+      this.clipCut,
+    );
+    const count = Math.min(cells.length, VOID_MAX);
+    const nudge = 0.04;
+    for (let i = 0; i < count; i++) {
+      const cell = cells[i];
+      let x = cell.x + 0.5;
+      let y = cell.y + 0.5;
+      let z = cell.z + 0.5;
+      // Sit just on the open side of the cut so the mark draws in front of the cap.
+      if (this.clipAxis === 'y') {
+        y = this.clipCut - this.plane.normal.y * nudge;
+        this.dummy.rotation.set(-Math.PI / 2, 0, 0);
+      } else if (this.clipAxis === 'x') {
+        x = this.clipCut - this.plane.normal.x * nudge;
+        this.dummy.rotation.set(0, Math.PI / 2, 0);
+      } else {
+        z = this.clipCut - this.plane.normal.z * nudge;
+        this.dummy.rotation.set(0, 0, 0);
+      }
+      this.dummy.position.set(x, y, z);
+      this.dummy.scale.set(0.9, 0.9, 1);
+      this.dummy.updateMatrix();
+      this.voidMesh.setMatrixAt(i, this.dummy.matrix);
+    }
+    this.voidMesh.count = count;
+    this.voidMesh.visible = count > 0;
+    this.voidMesh.instanceMatrix.needsUpdate = true;
   }
 
   private hasFloor(x: number, y: number, z: number): boolean {
@@ -728,32 +915,9 @@ export class WorldView {
     return this.solid[below] === 1;
   }
 
-  private cellFromHit(hit: RayHit): HoverCell | null {
-    const tryOffset = (sign: number): HoverCell | null => {
-      const p = hit.point.clone().addScaledVector(hit.normal, 0.4 * sign);
-      const x = Math.floor(p.x);
-      const y = Math.floor(p.y);
-      const z = Math.floor(p.z);
-      if (x < 0 || y < 0 || z < 0 || x >= WORLD_W || y >= WORLD_H || z >= WORLD_D) return null;
-      return { x, y, z };
-    };
-    const first = tryOffset(1);
-    if (first && !this.isSolid(first.x, first.y, first.z)) return first;
-    return tryOffset(-1);
-  }
-
   private isSolid(x: number, y: number, z: number): boolean {
     if (x < 0 || y < 0 || z < 0 || x >= WORLD_W || y >= WORLD_H || z >= WORLD_D) return false;
     return this.solid[x + WORLD_W * (y + WORLD_H * z)] === 1;
-  }
-
-  private queenCellOk(cell: HoverCell): boolean {
-    return (
-      cell.y > 0 &&
-      cell.y < SURFACE_Y &&
-      !this.isSolid(cell.x, cell.y, cell.z) &&
-      this.isSolid(cell.x, cell.y - 1, cell.z)
-    );
   }
 
   private rebuildAll(): void {

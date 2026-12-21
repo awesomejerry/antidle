@@ -125,7 +125,11 @@ function colorAt(wy: number, normal: [number, number, number], surfaceY: number)
   const sky = 0.72 + 0.28 * (normal[1] * 0.5 + 0.5);
   const depth = Math.max(0, Math.min(1, (surfaceY - wy) / Math.max(1, surfaceY)));
   const cave = 1 - depth * 0.22;
-  const light = sky * cave;
+  // Side walls and ceilings of a dug cell read darker than the soil mass,
+  // so a shaft stays a dark opening instead of blending into the cut.
+  const cavity =
+    wy < surfaceY - 0.35 ? 1 - 0.34 * (1 - Math.max(0, normal[1])) : 1;
+  const light = sky * cave * cavity;
   r *= light;
   g *= light;
   b *= light;
