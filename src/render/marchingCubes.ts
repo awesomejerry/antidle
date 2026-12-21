@@ -192,8 +192,12 @@ export function buildIsosurface(query: MeshQuery): MeshData {
           const pb = cornerPos[b];
           const va = cornerValue[a];
           const vb = cornerValue[b];
-          const denom = va - vb;
-          const t = Math.abs(denom) > 1e-6 ? va / denom : 0.5;
+          // Soil is 1 and air is 0, so the surface sits halfway between cell centers.
+          // That puts a dug cell's walls on the voxel faces instead of collapsing
+          // a one-cell shaft onto the air sample.
+          const iso = 0.5;
+          const denom = vb - va;
+          const t = Math.abs(denom) > 1e-6 ? (iso - va) / denom : 0.5;
           edgeVertex[e] = addVertex(
             pa[0] + (pb[0] - pa[0]) * t,
             pa[1] + (pb[1] - pa[1]) * t,

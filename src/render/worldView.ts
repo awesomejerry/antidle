@@ -37,6 +37,7 @@ import {
   PerspectiveCamera,
   Plane,
   PointLight,
+  SpotLight,
   Raycaster,
   Scene,
   SphereGeometry,
@@ -50,7 +51,13 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { createAntGeometry } from './antGeometry';
 import { buildIsosurface } from './marchingCubes';
 import { sectionVoidCells } from './sectionVoids';
-import { DIGGER_EYE, lookVector } from '../sim/digger';
+import {
+  cameraAimRay,
+  cameraSphereBlocked,
+  resolveDiggerCamera,
+  type DiggerCameraResult,
+} from './diggerCamera';
+import type { AimRay } from '../sim/digger';
 import { chooseQueenCell } from '../sim/queenTarget';
 import type { QueenReject } from '../sim/simulation';
 import {
@@ -194,17 +201,28 @@ export class WorldView {
   private readonly queen: Mesh;
   private readonly followedMesh: Mesh;
   private readonly queenLight: PointLight;
+  private readonly headlamp: PointLight;
+  private readonly headSpot: SpotLight;
+  private readonly caveFill: PointLight;
+  private ambient!: AmbientLight;
+  private hemi!: HemisphereLight;
   private readonly brush: Mesh;
   private readonly queenBox: Mesh;
   private readonly queenEdge: LineSegments;
   private readonly queenMark: Mesh;
   private readonly voidMesh: InstancedMesh;
   private readonly digger: Group;
+  private readonly diggerMats: MeshStandardMaterial[] = [];
+  private readonly diggerShadow: Mesh;
   private readonly aimBox: Mesh;
+  private readonly aimEdge: LineSegments;
+  private readonly aimFill: Mesh;
   private pilot = false;
   private pilotFirst = false;
   private pilotMoving = false;
   private pilotPose: { x: number; y: number; z: number; yaw: number; pitch: number } | null = null;
+  private lastCamera: DiggerCameraResult | null = null;
+  private cameraReady = false;
   private readonly dummy = new Object3D();
   private readonly pointer = new Vector2();
   private readonly caster = new Raycaster();
@@ -347,6 +365,14 @@ export class WorldView {
     this.scene.add(this.queen);
     this.queenLight = new PointLight(0xffc56a, 0, 7, 2);
     this.scene.add(this.queenLight);
+    this.headlamp = new PointLight(0xffe2b0, 0, 9, 1.6);
+    this.scene.add(this.headlamp);
+    this.headSpot = new SpotLight(0xfff0cc, 0, 11, 0.62, 0.45, 1.4);
+    this.headSpot.target.position.set(0, 0, 1);
+    this.scene.add(this.headSpot);
+    this.scene.add(this.headSpot.target);
+    this.caveFill = new PointLight(0xc9844a, 0, 6, 1.8);
+    this.scene.add(this.caveFill);
 
     this.brush = new Mesh(
       new SphereGeometry(DIG_RADIUS, 18, 12),
@@ -428,12 +454,50 @@ export class WorldView {
     this.digger = this.makeDigger();
     this.digger.visible = false;
     this.scene.add(this.digger);
-    this.aimBox = new Mesh(
-      new PlaneGeometry(0.86, 0.86),
+    this.diggerShadow = new Mesh(
+      new CircleGeometry(0.28, 18),
+      new MeshBasicMaterial({
+        color: 0x1a120c,
+        transparent: true,
+        opacity: 0.38,
+        depthWrite: false,
+      }),
+    );
+    this.diggerShadow.rotation.x = -Math.PI / 2;
+    this.diggerShadow.visible = false;
+    this.scene.add(this.diggerShadow);
+    const aimGeo = new BoxGeometry(1.02, 1.02, 1.02);
+    this.aimFill = new Mesh(
+      aimGeo,
       new MeshBasicMaterial({
         color: 0xf0c36a,
         transparent: true,
-        opacity: 0.9,
+        opacity: 0.16,
+        depthWrite: false,
+        side: DoubleSide,
+      }),
+    );
+    this.aimFill.visible = false;
+    this.aimFill.renderOrder = 6;
+    this.scene.add(this.aimFill);
+    this.aimEdge = new LineSegments(
+      new EdgesGeometry(aimGeo),
+      new LineBasicMaterial({
+        color: 0xffe7a0,
+        depthTest: false,
+        transparent: true,
+        opacity: 0.95,
+      }),
+    );
+    this.aimEdge.visible = false;
+    this.aimEdge.renderOrder = 8;
+    this.scene.add(this.aimEdge);
+    this.aimBox = new Mesh(
+      new PlaneGeometry(0.92, 0.92),
+      new MeshBasicMaterial({
+        color: 0xf0c36a,
+        transparent: true,
+        opacity: 0.55,
         depthWrite: false,
         side: DoubleSide,
         polygonOffset: true,
@@ -442,7 +506,7 @@ export class WorldView {
       }),
     );
     this.aimBox.visible = false;
-    this.aimBox.renderOrder = 6;
+    this.aimBox.renderOrder = 7;
     this.scene.add(this.aimBox);
 
     const stencilBase = (): MeshBasicMaterial => {
@@ -669,9 +733,13 @@ export class WorldView {
   leaveDigger(pose: { x: number; y: number; z: number } | null): void {
     this.pilot = false;
     this.pilotFirst = false;
-    this.aimBox.visible = false;
+    this.cameraReady = false;
+    this.hideAim();
     this.hideQueenPreview();
     this.digger.visible = pose !== null;
+    this.diggerShadow.visible = pose !== null;
+    this.setDiggerFade(0);
+    this.setCaveLight(null);
     this.camera.near = 0.08;
     this.camera.fov = 42;
     this.camera.updateProjectionMatrix();
@@ -692,18 +760,43 @@ export class WorldView {
     blocked: boolean,
   ): void {
     if (!cell) {
-      this.aimBox.visible = false;
+      this.hideAim();
       return;
     }
+    const color = blocked ? 0xe15a48 : 0xf0c36a;
+    const edge = blocked ? 0xffb0a4 : 0xffe7a0;
+    this.aimFill.visible = true;
+    this.aimEdge.visible = true;
     this.aimBox.visible = true;
+    this.aimFill.position.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
+    this.aimEdge.position.copy(this.aimFill.position);
     this.aimBox.position.set(cell.x + 0.5 + nx * 0.52, cell.y + 0.5 + ny * 0.52, cell.z + 0.5 + nz * 0.52);
     const out = this.aimBox.position.clone();
     out.x += nx;
     out.y += ny;
     out.z += nz;
     this.aimBox.lookAt(out);
-    const material = this.aimBox.material as MeshBasicMaterial;
-    material.color.set(blocked ? 0xe15a48 : 0xf0c36a);
+    (this.aimFill.material as MeshBasicMaterial).color.set(color);
+    (this.aimEdge.material as LineBasicMaterial).color.set(edge);
+    (this.aimBox.material as MeshBasicMaterial).color.set(color);
+  }
+
+  cameraPose(): { x: number; y: number; z: number } {
+    return { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z };
+  }
+
+  /** Camera ray through the middle of the digger view, after the camera is placed. */
+  diggerAimRay(): AimRay | null {
+    if (!this.pilot || !this.pilotPose) return null;
+    this.updateDiggerCamera(this.pilotPose, this.pilotFirst);
+    if (!this.lastCamera) return null;
+    return cameraAimRay(this.lastCamera);
+  }
+
+  private hideAim(): void {
+    this.aimBox.visible = false;
+    this.aimFill.visible = false;
+    this.aimEdge.visible = false;
   }
 
   /** Pixel position of a world point on the canvas, after the digger camera is applied. */
@@ -724,80 +817,169 @@ export class WorldView {
 
   private makeDigger(): Group {
     const suit = new MeshStandardMaterial({
-      color: 0xf0b254,
-      roughness: 0.48,
-      metalness: 0.05,
-      emissive: 0x8a4e12,
-      emissiveIntensity: 0.35,
+      color: 0xe2a24a,
+      roughness: 0.46,
+      metalness: 0.06,
+      emissive: 0x7a4310,
+      emissiveIntensity: 0.28,
+      transparent: true,
     });
-    const dark = new MeshStandardMaterial({ color: 0x2c241c, roughness: 0.72 });
+    const shell = new MeshStandardMaterial({
+      color: 0x3a2418,
+      roughness: 0.62,
+      metalness: 0.04,
+      emissive: 0x1a0c08,
+      emissiveIntensity: 0.2,
+      transparent: true,
+    });
+    const dark = new MeshStandardMaterial({
+      color: 0x241c16,
+      roughness: 0.74,
+      transparent: true,
+    });
     const visor = new MeshStandardMaterial({
       color: 0x1a3e58,
       roughness: 0.18,
       metalness: 0.35,
       emissive: 0x2aa0d0,
       emissiveIntensity: 1.1,
+      transparent: true,
     });
+    this.diggerMats.push(suit, shell, dark, visor);
     const group = new Group();
-    const body = new Mesh(new CylinderGeometry(0.18, 0.2, 0.3, 8), suit);
-    body.position.y = 0.34;
-    const head = new Mesh(new SphereGeometry(0.13, 10, 8), suit);
-    head.position.y = 0.6;
-    const glass = new Mesh(new BoxGeometry(0.18, 0.08, 0.04), visor);
-    glass.position.set(0, 0.62, 0.11);
-    const pack = new Mesh(new BoxGeometry(0.16, 0.16, 0.08), dark);
-    pack.position.set(0, 0.38, -0.14);
-    group.add(body, head, glass, pack);
-    for (const side of [-1, 1]) {
-      const leg = new Mesh(new CylinderGeometry(0.04, 0.05, 0.2, 6), dark);
-      leg.position.set(side * 0.07, 0.1, 0);
+    const abdomen = new Mesh(new SphereGeometry(0.16, 10, 8), shell);
+    abdomen.scale.set(0.95, 0.78, 1.25);
+    abdomen.position.set(0, 0.28, -0.2);
+    const thorax = new Mesh(new SphereGeometry(0.13, 10, 8), suit);
+    thorax.scale.set(1, 0.82, 1.05);
+    thorax.position.set(0, 0.3, 0.02);
+    const head = new Mesh(new SphereGeometry(0.12, 10, 8), suit);
+    head.position.set(0, 0.4, 0.2);
+    const glass = new Mesh(new BoxGeometry(0.16, 0.07, 0.05), visor);
+    glass.position.set(0, 0.42, 0.3);
+    const helm = new Mesh(new SphereGeometry(0.13, 10, 8), suit);
+    helm.scale.set(1.05, 0.55, 1.05);
+    helm.position.set(0, 0.5, 0.18);
+    const pack = new Mesh(new BoxGeometry(0.16, 0.18, 0.1), dark);
+    pack.position.set(0, 0.36, -0.08);
+    const lamp = new Mesh(
+      new SphereGeometry(0.035, 8, 6),
+      new MeshStandardMaterial({
+        color: 0xfff1c4,
+        emissive: 0xffd27a,
+        emissiveIntensity: 1.4,
+        transparent: true,
+      }),
+    );
+    lamp.position.set(0, 0.52, 0.28);
+    this.diggerMats.push(lamp.material as MeshStandardMaterial);
+    group.add(abdomen, thorax, head, glass, helm, pack, lamp);
+    group.scale.setScalar(1.18);
+    const legs: Array<[number, number]> = [
+      [-1, -0.1],
+      [1, -0.1],
+      [-1, 0.02],
+      [1, 0.02],
+      [-1, 0.14],
+      [1, 0.14],
+    ];
+    for (const [side, z] of legs) {
+      const leg = new Mesh(new BoxGeometry(0.2, 0.035, 0.04), dark);
+      leg.position.set(side * 0.16, 0.1, z);
+      leg.rotation.z = side * 0.5;
       group.add(leg);
     }
+    for (const side of [-1, 1]) {
+      const antenna = new Mesh(new BoxGeometry(0.02, 0.02, 0.18), dark);
+      antenna.position.set(side * 0.05, 0.5, 0.32);
+      antenna.rotation.y = side * 0.45;
+      antenna.rotation.x = 0.55;
+      group.add(antenna);
+    }
     return group;
+  }
+
+  private voxelWorld() {
+    return { w: WORLD_W, h: WORLD_H, d: WORLD_D, solid: this.solid };
   }
 
   private updateDiggerCamera(
     pose: { x: number; y: number; z: number; yaw: number; pitch: number },
     firstPerson: boolean,
   ): void {
-    const dir = lookVector(pose.yaw, pose.pitch);
-    const eye = new Vector3(pose.x, pose.y + DIGGER_EYE, pose.z);
-    const lookDir = new Vector3(dir.x, dir.y, dir.z);
-    this.camera.near = firstPerson ? 0.04 : 0.08;
-    this.camera.fov = firstPerson ? 70 : 56;
+    const resolved = resolveDiggerCamera(pose, firstPerson, this.voxelWorld());
+    this.lastCamera = resolved;
+    this.camera.near = resolved.near;
+    this.camera.fov = resolved.fov;
     this.camera.updateProjectionMatrix();
-    if (firstPerson) {
-      this.camera.position.copy(eye);
-      this.camera.lookAt(eye.clone().add(lookDir));
-      return;
+    const target = new Vector3(resolved.x, resolved.y, resolved.z);
+    const jump = this.camera.position.distanceTo(target);
+    if (!this.cameraReady || firstPerson || jump > 0.85) {
+      this.camera.position.copy(target);
+      this.cameraReady = true;
+    } else {
+      const mid = this.camera.position.clone().lerp(target, 0.42);
+      if (cameraSphereBlocked(this.voxelWorld(), mid.x, mid.y, mid.z, 0.1)) {
+        this.camera.position.copy(target);
+      } else {
+        this.camera.position.copy(mid);
+      }
     }
-    const forward = new Vector3(Math.sin(pose.yaw), 0, Math.cos(pose.yaw));
-    const steep = lookDir.y < -0.55;
-    const focus = new Vector3(
-      pose.x + forward.x * (steep ? 0.15 : 1.35),
-      Math.max(pose.y - 0.4, pose.y + 0.42 + Math.min(0, lookDir.y) * 2.2),
-      pose.z + forward.z * (steep ? 0.15 : 1.35),
-    );
-    const desired = eye.clone().addScaledVector(forward, -4.2).add(new Vector3(0, steep ? 2.6 : 2.05, 0));
-    let resolved = this.pullCameraClear(eye, desired, 1.2, true);
-    if (resolved.distanceTo(eye) < 1.8) {
-      const overhead = this.shaftOverlook(pose.x, pose.y, pose.z);
-      if (overhead) resolved = overhead;
+    if (cameraSphereBlocked(this.voxelWorld(), this.camera.position.x, this.camera.position.y, this.camera.position.z, 0.08)) {
+      this.camera.position.copy(target);
     }
-    this.camera.position.copy(resolved);
-    this.camera.lookAt(focus);
+    this.camera.lookAt(resolved.lookX, resolved.lookY, resolved.lookZ);
+    this.setDiggerFade(firstPerson ? 1 : resolved.fade);
+    this.setCaveLight(pose);
   }
 
-  /** A clear spot above a narrow shaft, so the third-person view is not inside the soil. */
-  private shaftOverlook(x: number, y: number, z: number): Vector3 | null {
-    let best: Vector3 | null = null;
-    for (let step = 1; step <= 16; step++) {
-      const py = y + step * 0.5;
-      if (this.cameraBlocked(new Vector3(x, py, z))) continue;
-      best = new Vector3(x + 0.85, py + 1.15, z + 0.85);
-      if (!this.cameraBlocked(best) && py >= SURFACE_Y) return best;
+  private setDiggerFade(fade: number): void {
+    const opacity = 1 - Math.min(1, Math.max(0, fade));
+    for (const material of this.diggerMats) {
+      material.opacity = opacity;
+      material.depthWrite = opacity > 0.85;
     }
-    return best && !this.cameraBlocked(best) ? best : null;
+    this.digger.visible = opacity > 0.04 && !(this.pilot && this.pilotFirst);
+    const shadow = this.diggerShadow.material as MeshBasicMaterial;
+    shadow.opacity = 0.38 * opacity;
+  }
+
+  private setCaveLight(
+    pose: { x: number; y: number; z: number; yaw: number; pitch: number } | null,
+  ): void {
+    if (!pose || !this.pilot) {
+      this.headlamp.intensity = 0;
+      this.headSpot.intensity = 0;
+      this.caveFill.intensity = 0;
+      this.ambient.intensity = 0.48;
+      this.hemi.intensity = 0.72;
+      if (this.scene.fog instanceof Fog) {
+        this.scene.fog.color.set(0xb7d6ee);
+        this.scene.fog.near = 55;
+        this.scene.fog.far = 120;
+      }
+      this.scene.background = new Color(0xb7d6ee);
+      return;
+    }
+    const underground = Math.min(1, Math.max(0, (SURFACE_Y - 0.15 - pose.y) / 1.4));
+    this.ambient.intensity = 0.48 - underground * 0.28;
+    this.hemi.intensity = 0.72 - underground * 0.42;
+    this.headlamp.intensity = 0.7 + underground * 2.6;
+    this.headSpot.intensity = 0.4 + underground * 3.2;
+    this.caveFill.intensity = 0.2 + underground * 1.25;
+    const lookX = Math.sin(pose.yaw) * Math.cos(pose.pitch);
+    const lookY = Math.sin(pose.pitch);
+    const lookZ = Math.cos(pose.yaw) * Math.cos(pose.pitch);
+    this.headlamp.position.set(pose.x + lookX * 0.18, pose.y + 0.52, pose.z + lookZ * 0.18);
+    this.headSpot.position.set(pose.x + lookX * 0.12, pose.y + 0.54, pose.z + lookZ * 0.12);
+    this.headSpot.target.position.set(pose.x + lookX * 4, pose.y + 0.54 + lookY * 4, pose.z + lookZ * 4);
+    this.headSpot.target.updateMatrixWorld();
+    this.caveFill.position.set(pose.x, pose.y + 0.35, pose.z);
+    if (this.scene.fog instanceof Fog) {
+      this.scene.fog.color.set(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
+      this.scene.fog.near = underground > 0.4 ? 9 : 55;
+      this.scene.fog.far = underground > 0.4 ? 28 : 120;
+    }
   }
 
   follow(id: number | null): void {
@@ -916,13 +1098,17 @@ export class WorldView {
     }
     if (this.pilotPose) {
       const bob = this.pilot && this.pilotMoving ? Math.sin(now * 0.014) * 0.025 : 0;
-      this.digger.position.set(this.pilotPose.x, this.pilotPose.y + bob + 0.04, this.pilotPose.z);
+      this.digger.position.set(this.pilotPose.x, this.pilotPose.y + bob, this.pilotPose.z);
       this.digger.rotation.y = this.pilotPose.yaw;
-      this.digger.visible = !(this.pilot && this.pilotFirst);
+      this.diggerShadow.position.set(this.pilotPose.x, this.pilotPose.y + 0.02, this.pilotPose.z);
+      this.diggerShadow.visible = this.digger.visible;
     }
     if (this.pilot && this.pilotPose) this.updateDiggerCamera(this.pilotPose, this.pilotFirst);
-    else if (this.followId !== null) this.updateFollow(alpha);
-    else {
+    else if (this.followId !== null) {
+      this.setCaveLight(null);
+      this.updateFollow(alpha);
+    } else {
+      this.setCaveLight(null);
       this.controls.enabled = true;
       this.controls.update();
     }
@@ -935,8 +1121,10 @@ export class WorldView {
   }
 
   private addLights(): void {
-    this.scene.add(new AmbientLight(0xfff6ea, 0.48));
-    this.scene.add(new HemisphereLight(0xd5ebff, 0x6a4e34, 0.72));
+    this.ambient = new AmbientLight(0xfff6ea, 0.48);
+    this.hemi = new HemisphereLight(0xd5ebff, 0x6a4e34, 0.72);
+    this.scene.add(this.ambient);
+    this.scene.add(this.hemi);
     const sun = new DirectionalLight(0xfff1d4, 2.35);
     sun.position.set(22, 38, 12);
     this.scene.add(sun);
@@ -1305,6 +1493,9 @@ export class WorldView {
     const up = underground ? 0.58 : 1.55;
     const desired = body.clone().addScaledVector(forward, -back).add(new Vector3(0, up, 0));
     const resolved = this.pullCameraClear(body, desired, underground ? 1.2 : 2.1, !underground);
+    if (cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.12)) {
+      resolved.copy(body);
+    }
     const gap = this.camera.position.distanceTo(resolved);
     if (gap > 1.2 || this.cameraBlocked(this.camera.position.clone().lerp(resolved, 0.35))) {
       this.camera.position.copy(resolved);

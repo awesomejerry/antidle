@@ -48,6 +48,45 @@ describe('marching cubes', () => {
     }
     expect(tops).toBeGreaterThan(10);
     expect(ny / tops).toBeGreaterThan(0.65);
+    let topY = 0;
+    let topCount = 0;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      if (mesh.normals[i + 1] > 0.7) {
+        topY += mesh.positions[i + 1];
+        topCount++;
+      }
+    }
+    expect(topCount).toBeGreaterThan(10);
+    expect(topY / topCount).toBeGreaterThan(surfaceY - 0.08);
+    expect(topY / topCount).toBeLessThan(surfaceY + 0.08);
+  });
+
+  it('a carved one-cell shaft keeps walls on the voxel faces', () => {
+    const w = 9;
+    const h = 9;
+    const d = 9;
+    const solid = emptySolid(w, h, d, (_x, y) => y < 7);
+    solid[4 + w * (5 + h * 4)] = 0;
+    const mesh = buildIsosurface({ solid, w, h, d, surfaceY: 7 });
+    let minX = Infinity;
+    let maxX = -Infinity;
+    let minZ = Infinity;
+    let maxZ = -Infinity;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i];
+      const y = mesh.positions[i + 1];
+      const z = mesh.positions[i + 2];
+      if (y < 5.05 || y > 5.95) continue;
+      if (x < 3.2 || x > 5.8 || z < 3.2 || z > 5.8) continue;
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minZ = Math.min(minZ, z);
+      maxZ = Math.max(maxZ, z);
+    }
+    expect(maxX - minX).toBeGreaterThan(0.9);
+    expect(maxZ - minZ).toBeGreaterThan(0.9);
+    expect(minX).toBeGreaterThan(3.9);
+    expect(maxX).toBeLessThan(5.1);
   });
 
   it('carving an interior voxel adds surface', () => {

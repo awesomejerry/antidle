@@ -4,8 +4,10 @@ import {
   DIGGER_HEIGHT,
   DIGGER_RADIUS,
   aimDig,
+  returnToSurface,
   spawnDigger,
   stepDigger,
+  type DiggerInput,
   type DiggerPose,
   type VoxelWorld,
 } from './digger';
@@ -24,8 +26,12 @@ function clear(world: VoxelWorld, x: number, y: number, z: number): void {
   world.solid[x + world.w * (y + world.h * z)] = 0;
 }
 
-function still() {
-  return { forward: 0, strafe: 0, jump: false };
+function still(): DiggerInput {
+  return { forward: 0, strafe: 0, jump: false, climb: false };
+}
+
+function input(partial: Partial<DiggerInput>): DiggerInput {
+  return { ...still(), ...partial };
 }
 
 describe('digger collision', () => {
@@ -64,7 +70,7 @@ describe('digger collision', () => {
       pitch: 0,
     };
     let next = pose;
-    for (let i = 0; i < 90; i++) next = stepDigger(next, { forward: 1, strafe: 0, jump: false }, 1 / 60, world);
+    for (let i = 0; i < 90; i++) next = stepDigger(next, input({ forward: 1 }), 1 / 60, world);
     expect(next.x).toBeLessThan(17 - DIGGER_RADIUS + 0.02);
     expect(next.x).toBeGreaterThan(16);
     const inside = world.solid[17 + WORLD_W * (10 + WORLD_H * 16)] === 1;
@@ -84,7 +90,7 @@ describe('digger collision', () => {
       yaw: 0,
       pitch: 0,
     };
-    for (let i = 0; i < 70; i++) pose = stepDigger(pose, { forward: 1, strafe: 0, jump: false }, 1 / 60, world);
+    for (let i = 0; i < 70; i++) pose = stepDigger(pose, input({ forward: 1 }), 1 / 60, world);
     expect(pose.z).toBeGreaterThan(16.5);
     expect(pose.y).toBeGreaterThan(7.9);
     expect(pose.y).toBeLessThan(8.2);
@@ -188,5 +194,62 @@ describe('aimed digging', () => {
     expect(aim.ok).toBe(false);
     expect(aim.reason).toBe('bedrock');
     expect(aim.y).toBe(0);
+  });
+});
+
+describe('shaft climbing', () => {
+  it('holding climb lifts the digger out of a deep shaft', () => {
+    const world = soil();
+    for (let y = 4; y < SURFACE_Y; y++) clear(world, 16, y, 16);
+    let pose: DiggerPose = {
+      x: 16.5,
+      y: 4,
+      z: 16.5,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      pitch: 0,
+    };
+    for (let i = 0; i < 180; i++) pose = stepDigger(pose, input({ climb: true }), 1 / 60, world);
+    expect(pose.y).toBeGreaterThan(SURFACE_Y - 0.2);
+    expect(Math.hypot(pose.x - 16.5, pose.z - 16.5)).toBeGreaterThan(0.4);
+  });
+
+  it('walking forward into a shaft wall climbs instead of stopping at the bottom', () => {
+    const world = soil();
+    for (let y = 6; y < SURFACE_Y; y++) clear(world, 16, y, 16);
+    let pose: DiggerPose = {
+      x: 16.5,
+      y: 6,
+      z: 16.5,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      pitch: 0,
+    };
+    for (let i = 0; i < 150; i++) pose = stepDigger(pose, input({ forward: 1 }), 1 / 60, world);
+    expect(pose.y).toBeGreaterThan(8.5);
+  });
+
+  it('return to surface puts the digger back on the grass above the shaft', () => {
+    const world = soil();
+    for (let y = 4; y < SURFACE_Y; y++) clear(world, 16, y, 16);
+    const pose: DiggerPose = {
+      x: 16.5,
+      y: 4,
+      z: 16.5,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0.4,
+      pitch: -0.3,
+    };
+    const up = returnToSurface(pose, world, SURFACE_Y);
+    expect(up.y).toBeGreaterThan(SURFACE_Y - 0.08);
+    expect(up.y).toBeLessThan(SURFACE_Y + 0.08);
+    expect(Math.hypot(up.x - 16.5, up.z - 16.5)).toBeLessThan(2.2);
+    expect(up.yaw).toBe(0.4);
   });
 });
