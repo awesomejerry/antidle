@@ -59,6 +59,18 @@ describe('queen and connectivity', () => {
     expect(placed.ok).toBe(true);
     expect(sim.ants).toHaveLength(WORKER_COUNT);
     expect(sim.placeQueen(4, 3, 4).reason).toBe('occupied');
+    const unique = new Set(sim.ants.map((ant) => `${ant.cx},${ant.cz}`));
+    expect(unique.size).toBeGreaterThan(1);
+    let stacked = 0;
+    for (let i = 0; i < sim.ants.length; i++) {
+      for (let j = i + 1; j < sim.ants.length; j++) {
+        if (Math.abs(sim.ants[i].y - sim.ants[j].y) > 0.2) continue;
+        const dx = sim.ants[i].x - sim.ants[j].x;
+        const dz = sim.ants[i].z - sim.ants[j].z;
+        if (dx * dx + dz * dz < 0.006) stacked++;
+      }
+    }
+    expect(stacked).toBe(0);
   });
 
   it('keeps a buried nest disconnected from the surface food', () => {

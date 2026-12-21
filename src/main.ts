@@ -700,6 +700,26 @@ const playtest = {
   fps: () => el.fps.textContent ?? '',
   queen: () => queen,
   camera: () => world.cameraPose(),
+  frameView: (tx: number, ty: number, tz: number, cx: number, cy: number, cz: number) => {
+    world.frameView(tx, ty, tz, cx, cy, cz);
+  },
+  followAnt: (id?: number) => {
+    const antId = id ?? world.surfaceAntId() ?? world.firstAntId();
+    if (antId === null || !queen) return null;
+    following = true;
+    world.follow(antId);
+    world.setSmell(true);
+    world.hideHover();
+    renderChrome();
+    return antId;
+  },
+  detach: () => detach(),
+  setClipState: (on: boolean, nextAxis: 'x' | 'y' | 'z', amount: number) => {
+    clip = on;
+    axis = nextAxis;
+    el.clipRange.value = String(amount);
+    renderChrome();
+  },
 };
 
 (window as unknown as { __antidle: typeof playtest }).__antidle = playtest;

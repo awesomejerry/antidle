@@ -11,7 +11,7 @@
 - 預設是挖掘者視角。第三人稱跟在身後，準心對準的那一格土壤才會被挖掉（有距離限制）。`WASD` 移動，滑鼠轉向（點一下鎖定；方向鍵也可以轉），空白鍵跳躍，按住空白鍵或往牆上走可以爬出豎井，`R` 回到地表，按住左鍵挖掘。可以垂直往下挖豎井，也可以平視往前挖隧道。`V` 切換第一人稱。
 - `Tab` 或「觀察」切到軌道相機。右鍵旋轉、滾輪縮放。剖面（`C`）用裁切平面看巢內，可改 X / Y / Z。這個視角只負責看，不會挖掘。
 - 在挖掘者視角把準心放在有地板的地底格子上，按 `2` 或「放置蟻后」再左鍵。蟻群從這裡開始。觀察視角的左鍵不會放蟻后，避免跟點選工蟻搞混。
-- 工蟻在隧道和地表行走，找到地表的食物，搬回蟻后附近，沿路留下氣味。其他工蟻會跟著變濃的氣味走。
+- 工蟻在隧道和地表行走，找到地表的食物，搬回蟻后附近，沿路留下氣味。其他工蟻會跟著變濃的氣味走。工蟻是有胸、腹、觸角和六足的幾丁質模型，走路時腳會交替擺動；搬食物時大顎前會銜著一小顆漿果。蟻后比較大，腹部會輕輕起伏。
 - 畫面上的「送回巢穴」會加上每一次成功送回。
 - 在觀察視角點一隻螞蟻跟著牠（嗅覺視覺會把費洛蒙加強），卡片寫出牠正在做什麼、為什麼。`Esc` 回到觀察，`Tab` 回到挖掘。
 - 速度 1× / 4×（`F` 切換）。4× 只是同一套固定步進跑得比較密，不是另一套規則。
@@ -51,7 +51,7 @@ npm run preview
 
 AntIdle PoC-1 is a static 3D nest. Dig tunnels, place one queen in a chamber with a floor, and about 50 workers look for the single food marker on the surface. They carry it back and lay one food pheromone, which diffuses and evaporates. Trails are not scripted paths.
 
-The simulation is a fixed-tick Web Worker with a seeded RNG and no DOM access. Rendering is Three.js: instanced ants and pheromone, marching-cubes soil. Digging is a third-person character (V switches to first person): WASD moves, the mouse looks after a click locks the pointer, arrow keys also look, Space jumps, holding Space or walking into a shaft wall climbs, R returns to the surface, and holding the left button breaks the soil cell under the crosshair within reach, including straight down. Tab switches to the orbit camera, where right-drag orbits, the scroll wheel zooms, and C toggles a clipping-plane cross-section. That view does not dig. Place the queen from the digger by aiming at a dug floor cell. In the orbit view, click an ant for smell-vision and a short “what / why” card. Escape returns to the orbit view; Tab returns to digging. Speed is 1× or 4×.
+The simulation is a fixed-tick Web Worker with a seeded RNG and no DOM access. Rendering is Three.js: instanced chitin workers with a walking gait, a larger queen, food morsels, pheromone, and marching-cubes soil. Digging is a third-person character (V switches to first person): WASD moves, the mouse looks after a click locks the pointer, arrow keys also look, Space jumps, holding Space or walking into a shaft wall climbs, R returns to the surface, and holding the left button breaks the soil cell under the crosshair within reach, including straight down. Tab switches to the orbit camera, where right-drag orbits, the scroll wheel zooms, and C toggles a clipping-plane cross-section. That view does not dig. Place the queen from the digger by aiming at a dug floor cell. In the orbit view, click an ant for smell-vision and a short “what / why” card. Escape returns to the orbit view; Tab returns to digging. Speed is 1× or 4×.
 
 Save key is `antidle_v1` (version field, dug voxels, queen, seed). Reloading keeps the nest and restarts the ants. The legacy game’s `antidle_save` is left alone.
 
