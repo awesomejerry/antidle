@@ -48,7 +48,8 @@ import {
   type Material,
 } from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
-import { createAntGeometry } from './antGeometry';
+import { createFoodMorselGeometry, createQueenRig, createWorkerRig } from './antGeometry';
+import { createQueenMaterial, createWorkerMaterial, type AntMaterial } from './antMaterial';
 import { buildIsosurface } from './marchingCubes';
 import { sectionVoidCells } from './sectionVoids';
 import {
@@ -107,6 +108,7 @@ interface Ghost {
   carrying: boolean;
   reason: number;
   alive: boolean;
+  phase: number;
 }
 
 function chunkOfOrigin(origin: number): number {
@@ -180,10 +182,10 @@ export class WorldView {
   private readonly camera: PerspectiveCamera;
   private readonly controls: OrbitControls;
   private readonly soilMat: MeshStandardMaterial;
-  private readonly antMat: MeshStandardMaterial;
-  private readonly outlineMat: MeshBasicMaterial;
+  private readonly antMat: AntMaterial;
   private readonly pheroMat: MeshBasicMaterial;
-  private readonly queenMat: MeshStandardMaterial;
+  private readonly queenMat: AntMaterial;
+  private readonly foodMat: MeshStandardMaterial;
   private readonly clipPlanes: Plane[] = [];
   private readonly plane = new Plane(new Vector3(0, -1, 0), 0);
   private readonly chunks = new Map<string, Mesh>();
@@ -196,10 +198,13 @@ export class WorldView {
   private clipCut = 0;
   private readonly soilMeshes: Mesh[] = [];
   private readonly antMesh: InstancedMesh;
-  private readonly outlineMesh: InstancedMesh;
+  private readonly foodMesh: InstancedMesh;
   private readonly pheroMesh: InstancedMesh;
   private readonly queen: Mesh;
-  private readonly followedMesh: Mesh;
+  private readonly workerMouth: Vector3;
+  private readonly mouthWorld = new Vector3();
+  private readonly gaitPhase: InstancedBufferAttribute;
+  private readonly gaitMove: InstancedBufferAttribute;
   private readonly queenLight: PointLight;
   private readonly headlamp: PointLight;
   private readonly headSpot: SpotLight;
@@ -233,6 +238,7 @@ export class WorldView {
   private snapInterval = 100;
   private smell = false;
   private followId: number | null = null;
+  private followReady = false;
   private queenBaseY = 0;
   private pheroIndex: Uint32Array<ArrayBufferLike> = new Uint32Array();
   private pheroValue: Float32Array<ArrayBufferLike> = new Float32Array();
@@ -285,25 +291,16 @@ export class WorldView {
       side: DoubleSide,
       clippingPlanes: this.clipPlanes,
     });
-    this.antMat = new MeshStandardMaterial({
-      color: 0xe6c79a,
-      roughness: 0.48,
-      metalness: 0.02,
-      emissive: 0x8a5a30,
-      emissiveIntensity: 0.85,
-      clippingPlanes: this.clipPlanes,
-    });
-    this.outlineMat = new MeshBasicMaterial({
-      color: 0x1a100c,
-      side: BackSide,
-      clippingPlanes: this.clipPlanes,
-    });
-    this.queenMat = new MeshStandardMaterial({
-      color: 0xd0893a,
-      roughness: 0.42,
-      metalness: 0.14,
-      emissive: 0x6a3a10,
-      emissiveIntensity: 0.4,
+    this.antMat = createWorkerMaterial();
+    this.antMat.clippingPlanes = this.clipPlanes;
+    this.queenMat = createQueenMaterial();
+    this.queenMat.clippingPlanes = this.clipPlanes;
+    this.foodMat = new MeshStandardMaterial({
+      color: 0xc4372e,
+      roughness: 0.4,
+      metalness: 0.04,
+      emissive: 0x4a120e,
+      emissiveIntensity: 0.28,
       clippingPlanes: this.clipPlanes,
     });
     this.pheroMat = new MeshBasicMaterial({
@@ -324,17 +321,23 @@ export class WorldView {
     this.addGround();
     this.addFood();
 
-    const antGeo = createAntGeometry();
-    this.outlineMesh = new InstancedMesh(antGeo, this.outlineMat, ANT_MAX);
-    this.outlineMesh.count = 0;
-    this.outlineMesh.frustumCulled = false;
-    this.scene.add(this.outlineMesh);
-    this.antMesh = new InstancedMesh(antGeo, this.antMat, ANT_MAX);
+    const worker = createWorkerRig();
+    this.workerMouth = worker.mouth;
+    this.gaitPhase = new InstancedBufferAttribute(new Float32Array(ANT_MAX), 1);
+    this.gaitMove = new InstancedBufferAttribute(new Float32Array(ANT_MAX), 1);
+    worker.geometry.setAttribute('instanceGait', this.gaitPhase);
+    worker.geometry.setAttribute('instanceMove', this.gaitMove);
+    this.antMesh = new InstancedMesh(worker.geometry, this.antMat, ANT_MAX);
     this.antMesh.count = 0;
     this.antMesh.castShadow = true;
     this.antMesh.instanceColor = new InstancedBufferAttribute(new Float32Array(ANT_MAX * 3), 3);
     this.antMesh.frustumCulled = false;
     this.scene.add(this.antMesh);
+
+    this.foodMesh = new InstancedMesh(createFoodMorselGeometry(), this.foodMat, ANT_MAX);
+    this.foodMesh.count = 0;
+    this.foodMesh.frustumCulled = false;
+    this.scene.add(this.foodMesh);
 
     const splat = new PlaneGeometry(1, 1);
     this.pheroMesh = new InstancedMesh(splat, this.pheroMat, PHERO_MAX);
@@ -344,20 +347,8 @@ export class WorldView {
     this.pheroMesh.renderOrder = 2;
     this.scene.add(this.pheroMesh);
 
-    this.followedMesh = new Mesh(
-      antGeo,
-      new MeshBasicMaterial({
-        color: 0xffe3a3,
-        clippingPlanes: this.clipPlanes,
-      }),
-    );
-    this.followedMesh.visible = false;
-    this.followedMesh.renderOrder = 7;
-    this.followedMesh.frustumCulled = false;
-    this.scene.add(this.followedMesh);
-
-    this.queen = new Mesh(antGeo, this.queenMat);
-    this.queen.scale.setScalar(2.6);
+    const queenRig = createQueenRig();
+    this.queen = new Mesh(queenRig.geometry, this.queenMat);
     this.queen.castShadow = true;
     this.queen.visible = false;
     this.scene.add(this.queen);
@@ -521,8 +512,8 @@ export class WorldView {
     };
     this.scene.add(this.cap);
     this.pheroMesh.renderOrder = 3;
-    this.outlineMesh.renderOrder = 5;
     this.antMesh.renderOrder = 6;
+    this.foodMesh.renderOrder = 6;
     this.queen.renderOrder = 6;
 
     this.resize();
@@ -561,7 +552,7 @@ export class WorldView {
     this.queen.position.set(cell.x + 0.5, y, cell.z + 0.5);
     this.queen.visible = true;
     this.queenLight.position.set(cell.x + 0.5, y + 0.6, cell.z + 0.5);
-    this.queenLight.intensity = 1.1;
+    this.queenLight.intensity = 1.55;
   }
 
   setSnapshot(
@@ -595,6 +586,7 @@ export class WorldView {
           carrying: ants[i + 5] > 0.5,
           reason: ants[i + 6],
           alive: true,
+          phase: id * 1.618,
         };
         this.ghosts.set(id, ghost);
       } else {
@@ -625,8 +617,9 @@ export class WorldView {
     if (this.smell === on) return;
     this.smell = on;
     this.soilMat.color.set(on ? 0xc8c0b8 : 0xffffff);
-    this.antMat.emissive.set(on ? 0xc47a40 : 0x8a5a30);
-    this.antMat.emissiveIntensity = on ? 1 : 0.85;
+    this.antMat.emissive.set(on ? 0x6a3018 : 0x1c0c08);
+    this.antMat.emissiveIntensity = on ? 0.42 : 0.12;
+    this.antMat.antUniforms.uRim.value = on ? 0.72 : 0.36;
     this.pheroDirty = true;
   }
 
@@ -740,6 +733,36 @@ export class WorldView {
 
   cameraPose(): { x: number; y: number; z: number } {
     return { x: this.camera.position.x, y: this.camera.position.y, z: this.camera.position.z };
+  }
+
+  /** Place the orbit camera for a playtest still. Harmless in normal play. */
+  frameView(tx: number, ty: number, tz: number, cx: number, cy: number, cz: number): void {
+    this.followId = null;
+    this.controls.enabled = true;
+    this.controls.target.set(tx, ty, tz);
+    this.camera.position.set(cx, cy, cz);
+    this.look.copy(this.controls.target);
+    this.controls.update();
+  }
+
+  firstAntId(): number | null {
+    const first = this.ghosts.keys().next();
+    return first.done ? null : first.value;
+  }
+
+  surfaceAntId(): number | null {
+    let best: number | null = null;
+    let bestScore = -Infinity;
+    for (const ghost of this.ghosts.values()) {
+      if (ghost.toY < SURFACE_Y - 0.05) continue;
+      const dist = Math.hypot(ghost.toX - this.queen.position.x, ghost.toZ - this.queen.position.z);
+      const score = ghost.toY * 4 + dist + (ghost.carrying ? 2 : 0);
+      if (score > bestScore) {
+        bestScore = score;
+        best = ghost.id;
+      }
+    }
+    return best;
   }
 
   /** Camera ray through the middle of the digger view, after the camera is placed. */
@@ -939,6 +962,7 @@ export class WorldView {
 
   follow(id: number | null): void {
     this.followId = id;
+    this.followReady = false;
     this.camera.near = id === null ? 0.08 : 0.03;
     this.camera.updateProjectionMatrix();
     this.controls.enabled = id === null;
@@ -1015,10 +1039,10 @@ export class WorldView {
     const alpha = smooth(this.snapTime === 0 ? 1 : (now - this.snapTime) / this.snapInterval);
     let bestId: number | null = null;
     let bestZ = Infinity;
-    let bestD = 26 * 26;
+    let bestD = 32 * 32;
     for (const ghost of this.ghosts.values()) {
       const pose = this.pose(ghost, alpha);
-      this.projected.set(pose.x, pose.y + 0.12, pose.z).project(this.camera);
+      this.projected.set(pose.x, pose.y + 0.08, pose.z).project(this.camera);
       if (this.projected.z < -1 || this.projected.z > 1) continue;
       const sx = (this.projected.x * 0.5 + 0.5) * rect.width;
       const sy = (-this.projected.y * 0.5 + 0.5) * rect.height;
@@ -1046,10 +1070,14 @@ export class WorldView {
       this.pheroDirty = false;
     }
     const alpha = smooth(this.snapTime === 0 ? 1 : (now - this.snapTime) / this.snapInterval);
+    const seconds = now * 0.001;
+    this.antMat.antUniforms.uTime.value = seconds;
+    this.queenMat.antUniforms.uTime.value = seconds;
     this.writeAnts(now, alpha);
     if (this.queen.visible) {
-      this.queen.rotation.y = now * 0.0004;
-      this.queen.position.y = this.queenBaseY + Math.sin(now * 0.003) * 0.012;
+      this.queen.rotation.y = Math.sin(now * 0.00035) * 0.22;
+      this.queen.rotation.z = Math.sin(now * 0.0016) * 0.03;
+      this.queen.position.y = this.queenBaseY + Math.sin(now * 0.0024) * 0.01;
     }
     if (this.pilotPose) {
       const bob = this.pilot && this.pilotMoving ? Math.sin(now * 0.014) * 0.025 : 0;
@@ -1157,7 +1185,7 @@ export class WorldView {
   }
 
   private touchClipping(): void {
-    const materials: Material[] = [this.soilMat, this.antMat, this.outlineMat, this.queenMat, this.pheroMat];
+    const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat];
     for (const material of materials) material.needsUpdate = true;
     for (const mesh of [this.brush, this.queenBox, this.queenEdge, this.queenMark]) {
       const material = mesh.material;
@@ -1334,46 +1362,55 @@ export class WorldView {
     };
   }
 
-  private writeAnts(now: number, alpha: number): void {
+  private viewScale(x: number, y: number, z: number): number {
+    if (this.followId !== null) return 1.22;
+    const dist = Math.hypot(this.camera.position.x - x, this.camera.position.y - y, this.camera.position.z - z);
+    if (this.pilot) {
+      if (dist < 5.5) return 1;
+      return Math.min(1.38, 1 + (dist - 5.5) * 0.035);
+    }
+    return Math.min(2.05, Math.max(1.28, 1.12 + dist * 0.018));
+  }
+
+  private writeAnts(_now: number, alpha: number): void {
     let n = 0;
+    let foodN = 0;
+    const gaitPhase = this.gaitPhase.array as Float32Array;
+    const gaitMove = this.gaitMove.array as Float32Array;
     for (const ghost of this.ghosts.values()) {
       if (n >= ANT_MAX) break;
       const pose = this.pose(ghost, alpha);
-      const bob = Math.sin(now * 0.014 + ghost.id) * 0.02;
-      const side = ((ghost.id % 5) - 2) * 0.03;
       const followed = ghost.id === this.followId;
-      // Overview ants are enlarged so they read from far away. In the follow
-      // camera every worker drops to a smaller size so neighbors do not fill the lens.
-      const close = this.followId !== null;
-      const base = close ? (ghost.carrying ? 1.7 : 1.55) : ghost.carrying ? 2.45 : 2.25;
-      const scale = base * (followed ? 1.08 : 1);
-      this.dummy.position.set(
-        pose.x + Math.cos(pose.yaw) * side,
-        pose.y + bob,
-        pose.z - Math.sin(pose.yaw) * side,
-      );
-      this.dummy.rotation.set(0, pose.yaw, Math.sin(now * 0.016 + ghost.id) * 0.12);
-      this.dummy.scale.setScalar(followed ? scale : scale * 1.1);
-      this.dummy.updateMatrix();
-      this.outlineMesh.setMatrixAt(n, this.dummy.matrix);
+      const travel = Math.hypot(ghost.toX - ghost.fromX, ghost.toY - ghost.fromY, ghost.toZ - ghost.fromZ);
+      const moving = Math.min(1, travel / 0.07);
+      const scale = this.viewScale(pose.x, pose.y, pose.z) * (followed ? 1.06 : 1) * (ghost.carrying ? 1.03 : 1);
+      this.dummy.position.set(pose.x, pose.y, pose.z);
+      this.dummy.rotation.set(0, pose.yaw, 0);
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.antMesh.setMatrixAt(n, this.dummy.matrix);
-      if (followed) {
-        this.followedMesh.visible = true;
-        this.followedMesh.position.copy(this.dummy.position);
-        this.followedMesh.rotation.copy(this.dummy.rotation);
-        this.followedMesh.scale.copy(this.dummy.scale);
-      }
-      this.tint.set(ghost.carrying ? 0xe4f08a : followed ? 0xfff1d0 : 0xffffff);
+      gaitPhase[n] = ghost.phase;
+      gaitMove[n] = moving;
+      this.tint.set(followed ? 0xffe2c4 : 0xffffff);
       this.antMesh.setColorAt(n, this.tint);
+      if (ghost.carrying && foodN < ANT_MAX) {
+        this.mouthWorld.copy(this.workerMouth).multiplyScalar(scale);
+        this.mouthWorld.applyAxisAngle(this.dummy.up, pose.yaw);
+        this.dummy.position.set(pose.x + this.mouthWorld.x, pose.y + this.mouthWorld.y, pose.z + this.mouthWorld.z);
+        this.dummy.rotation.set(0, pose.yaw, 0);
+        this.dummy.scale.setScalar(scale);
+        this.dummy.updateMatrix();
+        this.foodMesh.setMatrixAt(foodN, this.dummy.matrix);
+        foodN++;
+      }
       n++;
     }
-    this.outlineMesh.count = n;
     this.antMesh.count = n;
-    if (this.followId === null) this.followedMesh.visible = false;
-    this.outlineMesh.instanceMatrix.needsUpdate = true;
+    this.foodMesh.count = foodN;
     this.antMesh.instanceMatrix.needsUpdate = true;
+    this.foodMesh.instanceMatrix.needsUpdate = true;
+    this.gaitPhase.needsUpdate = true;
+    this.gaitMove.needsUpdate = true;
     if (this.antMesh.instanceColor) this.antMesh.instanceColor.needsUpdate = true;
   }
 
@@ -1443,22 +1480,28 @@ export class WorldView {
     const pose = this.pose(ghost, alpha);
     const forward = new Vector3(Math.sin(pose.yaw), 0, Math.cos(pose.yaw));
     const underground = pose.y < SURFACE_Y - 0.2;
-    const body = new Vector3(pose.x, pose.y + 0.28, pose.z);
-    const back = underground ? 1.85 : 2.9;
-    const up = underground ? 0.58 : 1.55;
+    const body = new Vector3(pose.x, pose.y + 0.16, pose.z);
+    const back = underground ? 1.45 : 2.15;
+    const up = underground ? 0.5 : 1.15;
     const desired = body.clone().addScaledVector(forward, -back).add(new Vector3(0, up, 0));
     const resolved = this.pullCameraClear(body, desired, underground ? 1.2 : 2.1, !underground);
     if (cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.12)) {
-      resolved.copy(body);
+      resolved.copy(body).addScaledVector(forward, -0.62).add(new Vector3(0, 0.38, 0));
     }
-    const gap = this.camera.position.distanceTo(resolved);
-    if (gap > 1.2 || this.cameraBlocked(this.camera.position.clone().lerp(resolved, 0.35))) {
+    const look = body.clone().addScaledVector(forward, underground ? 0.7 : 0.95).add(new Vector3(0, 0.12, 0));
+    if (!this.followReady) {
       this.camera.position.copy(resolved);
+      this.look.copy(look);
+      this.followReady = true;
     } else {
-      this.camera.position.lerp(resolved, 0.35);
+      const gap = this.camera.position.distanceTo(resolved);
+      if (gap > 1.2 || this.cameraBlocked(this.camera.position.clone().lerp(resolved, 0.35))) {
+        this.camera.position.copy(resolved);
+      } else {
+        this.camera.position.lerp(resolved, 0.35);
+      }
+      this.look.lerp(look, 0.28);
     }
-    const look = body.clone().addScaledVector(forward, underground ? 0.7 : 0.55).add(new Vector3(0, 0.16, 0));
-    this.look.lerp(look, 0.28);
     this.camera.lookAt(this.look);
   }
 

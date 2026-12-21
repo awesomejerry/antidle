@@ -90,6 +90,7 @@ export class Simulation {
   private readonly rng: () => number;
   private readonly walk: Uint8Array;
   private readonly home: Int16Array;
+  private readonly crowd: Uint8Array;
   private phero: Float32Array;
   private pheroNext: Float32Array;
 
@@ -106,6 +107,7 @@ export class Simulation {
     this.solid = new Uint8Array(n);
     this.walk = new Uint8Array(n);
     this.home = new Int16Array(n);
+    this.crowd = new Uint8Array(n);
     this.phero = new Float32Array(n);
     this.pheroNext = new Float32Array(n);
     this.food = foodCell(this.w, this.d, this.surfaceY);
@@ -229,17 +231,25 @@ export class Simulation {
     this.queen = { x, y, z };
     this.refresh();
     this.ants = [];
+    const spots = this.chamberSpots(x, y, z);
     for (let i = 0; i < WORKER_COUNT; i++) {
-      const ant = this.makeAnt(i, x, y, z);
-      this.chooseNext(ant);
-      this.syncPosition(ant);
+      const spot = spots[i % spots.length];
+      const ant = this.makeAnt(i, spot.x, spot.y, spot.z);
+      ant.t = ((i * 0.17) % 0.84);
       this.ants.push(ant);
     }
+    this.recountCrowd();
+    for (const ant of this.ants) {
+      this.chooseNext(ant);
+      this.syncPosition(ant);
+    }
+    this.separateAnts();
     return { ok: true };
   }
 
   tick(): void {
     this.tickCount++;
+    this.recountCrowd();
     const step = ANT_CELLS_PER_SEC / SIM_HZ;
     for (const ant of this.ants) {
       if (ant.nx === ant.cx && ant.ny === ant.cy && ant.nz === ant.cz) {
@@ -254,6 +264,7 @@ export class Simulation {
       }
       this.syncPosition(ant);
     }
+    this.separateAnts();
     diffuse(this.phero, this.pheroNext, this.w, this.h, this.d, PHERO_DIFFUSION, this.walk);
     evaporate(this.pheroNext, PHERO_EVAP);
     const swap = this.phero;
@@ -384,10 +395,45 @@ export class Simulation {
       x: x + 0.5,
       y: y + 0.04,
       z: z + 0.5,
-      yaw: 0,
+      yaw: (id * 2.399963) % (Math.PI * 2),
       carrying: false,
       reason: Reason.Wander,
     };
+  }
+
+  /** Nearby floor cells so the colony does not spawn as one stacked point. */
+  private chamberSpots(x: number, y: number, z: number): Array<{ x: number; y: number; z: number }> {
+    const spots: Array<{ x: number; y: number; z: number }> = [];
+    for (let dz = -2; dz <= 2; dz++) {
+      for (let dx = -2; dx <= 2; dx++) {
+        const sx = x + dx;
+        const sz = z + dz;
+        if (!this.isWalkable(sx, y, sz) || !this.hasFloor(sx, y, sz)) continue;
+        spots.push({ x: sx, y, z: sz });
+      }
+    }
+    if (spots.length === 0) spots.push({ x, y, z });
+    spots.sort((a, b) => {
+      const da = (a.x - x) * (a.x - x) + (a.z - z) * (a.z - z);
+      const db = (b.x - x) * (b.x - x) + (b.z - z) * (b.z - z);
+      if (da !== db) return da - db;
+      if (a.z !== b.z) return a.z - b.z;
+      return a.x - b.x;
+    });
+    return spots;
+  }
+
+  private recountCrowd(): void {
+    this.crowd.fill(0);
+    for (const ant of this.ants) {
+      const i = this.index(ant.cx, ant.cy, ant.cz);
+      if (this.crowd[i] < 255) this.crowd[i] += 1;
+    }
+  }
+
+  private crowdAt(x: number, y: number, z: number): number {
+    if (!this.inBounds(x, y, z)) return 0;
+    return this.crowd[this.index(x, y, z)];
   }
 
   private stand(x: number, y: number, z: number): { x: number; y: number; z: number } {
@@ -402,6 +448,44 @@ export class Simulation {
     ant.x = a.x + (b.x - a.x) * t;
     ant.y = a.y + (b.y - a.y) * t;
     ant.z = a.z + (b.z - a.z) * t;
+    const lane = ((ant.id % 5) - 2) * 0.048;
+    ant.x += Math.cos(ant.yaw) * lane;
+    ant.z -= Math.sin(ant.yaw) * lane;
+  }
+
+  /** Soft local separation so workers form a stream instead of one overlapping clump. */
+  private separateAnts(): void {
+    const minDist = 0.145;
+    for (let iter = 0; iter < 7; iter++) {
+      for (let i = 0; i < this.ants.length; i++) {
+        const a = this.ants[i];
+        for (let j = i + 1; j < this.ants.length; j++) {
+          const b = this.ants[j];
+          const dx = b.x - a.x;
+          const dz = b.z - a.z;
+          const dy = b.y - a.y;
+          if (Math.abs(dy) > 0.28) continue;
+          let dist = Math.hypot(dx, dz);
+          if (dist < 1e-5) {
+            const push = 0.05;
+            const ang = (a.id + 1) * 1.7 + iter;
+            a.x -= Math.cos(ang) * push;
+            a.z -= Math.sin(ang) * push;
+            b.x += Math.cos(ang) * push;
+            b.z += Math.sin(ang) * push;
+            continue;
+          }
+          if (dist >= minDist) continue;
+          const push = (minDist - dist) * 0.52;
+          const nx = dx / dist;
+          const nz = dz / dist;
+          a.x -= nx * push;
+          a.z -= nz * push;
+          b.x += nx * push;
+          b.z += nz * push;
+        }
+      }
+    }
   }
 
   private deposit(x: number, y: number, z: number, amount: number): void {
@@ -469,6 +553,11 @@ export class Simulation {
       if (!this.isWalkable(x, y, z)) continue;
       let w = 1;
       if (x === ant.px && y === ant.py && z === ant.pz) w = 0.08;
+      const occ = this.crowdAt(x, y, z);
+      if (occ >= 1) w *= 0.62;
+      if (occ >= 2) w *= 0.42;
+      if (occ >= 3) w *= 0.28;
+      if (occ >= 5) w *= 0.18;
       if (ant.carrying) {
         if (this.hasFloor(x, y, z)) w *= 2.4;
         else w *= 0.4;
