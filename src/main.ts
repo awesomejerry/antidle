@@ -12,6 +12,7 @@ import {
   DIG_BLOCK_RADIUS,
   aimDig,
   facePoint,
+  returnToSurface,
   spawnDigger,
   stepDigger,
   type DiggerPose,
@@ -29,6 +30,7 @@ if (!app) throw new Error('missing app root');
 
 const canvas = document.createElement('canvas');
 canvas.id = 'view';
+canvas.tabIndex = 0;
 const vignette = document.createElement('div');
 vignette.id = 'vignette';
 const hud = document.createElement('div');
@@ -333,10 +335,10 @@ function placeFromAim(): void {
     toast(t('reject_occupied'));
     return;
   }
-  const aim = aimDig(pose, voxels);
-  if (aim.reason === 'none') return;
-  const face = facePoint(aim);
-  const choice = chooseQueenCell(voxels.solid, face.x, face.y, face.z, aim.nx, aim.ny, aim.nz);
+    const aim = aimDig(pose, voxels, world.diggerAimRay() ?? undefined);
+    if (aim.reason === 'none') return;
+    const face = facePoint(aim);
+    const choice = chooseQueenCell(voxels.solid, face.x, face.y, face.z, aim.nx, aim.ny, aim.nz);
   showQueenHover(world.previewQueen(face.x, face.y, face.z, aim.nx, aim.ny, aim.nz));
   if (!choice.ok || !choice.cell) {
     toast(t(rejectKey(choice.reason ?? undefined)));
@@ -421,7 +423,18 @@ window.addEventListener('keydown', (event) => {
   }
   if (event.code === 'Space') {
     event.preventDefault();
+    held.add(event.code);
     if (!event.repeat) jumpQueued = true;
+    return;
+  }
+  if ((event.code === 'KeyR' || event.key === 'r' || event.key === 'R') && !event.repeat) {
+    const target = event.target;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    event.preventDefault();
+    if (viewMode !== 'digger') setView('digger');
+    const voxels = voxelWorld();
+    if (pose && voxels) pose = returnToSurface(pose, voxels, SURFACE_Y);
+    return;
   }
   if (
     event.code === 'KeyW' ||
@@ -572,10 +585,15 @@ function steerDigger(now: number): void {
     if (held.has('ArrowDown')) pose.pitch = clampPitch(pose.pitch - look);
     const forward = (held.has('KeyW') ? 1 : 0) - (held.has('KeyS') ? 1 : 0);
     const strafe = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0);
-    pose = stepDigger(pose, { forward, strafe, jump: jumpQueued }, dt, voxels);
+    pose = stepDigger(
+      pose,
+      { forward, strafe, jump: jumpQueued, climb: held.has('Space') },
+      dt,
+      voxels,
+    );
     jumpQueued = false;
     world.syncDigger(pose, true, firstPerson, forward !== 0 || strafe !== 0);
-    const aim = aimDig(pose, voxels);
+    const aim = aimDig(pose, voxels, world.diggerAimRay() ?? undefined);
     placeCrosshair(aim);
     if (mode === 'queen') {
       world.setAimBlock(null, 0, 0, 0, false);
@@ -641,3 +659,47 @@ function frame(now: number): void {
 }
 
 requestAnimationFrame(frame);
+
+/** Headless playtest helpers. Harmless in normal play; the UI does not call these. */
+const playtest = {
+  ready: () => ready && pose !== null && solid !== null,
+  pose: () => pose,
+  solidAt: (x: number, y: number, z: number) => {
+    if (!solid) return 1;
+    if (x < 0 || y < 0 || z < 0 || x >= WORLD_W || y >= WORLD_H || z >= WORLD_D) return 0;
+    return solid[x + WORLD_W * (y + WORLD_H * z)];
+  },
+  setPose: (next: Partial<DiggerPose>) => {
+    if (!pose) return;
+    pose = { ...pose, ...next };
+  },
+  setFirstPerson: (on: boolean) => {
+    firstPerson = on;
+  },
+  setView,
+  setMode,
+  setSpeed,
+  digCell: (x: number, y: number, z: number) => {
+    worker.postMessage({ type: 'dig', x: x + 0.5, y: y + 0.5, z: z + 0.5, radius: DIG_BLOCK_RADIUS });
+  },
+  placeQueen: () => placeFromAim(),
+  climbFor: (seconds: number) => {
+    const voxels = voxelWorld();
+    if (!pose || !voxels) return;
+    const steps = Math.max(1, Math.round(seconds * 60));
+    for (let i = 0; i < steps; i++) {
+      pose = stepDigger(pose, { forward: 0, strafe: 0, jump: false, climb: true }, 1 / 60, voxels);
+    }
+  },
+  returnToSurface: () => {
+    const voxels = voxelWorld();
+    if (pose && voxels) pose = returnToSurface(pose, voxels, SURFACE_Y);
+  },
+  food: () => Number(el.food.textContent ?? '0'),
+  ants: () => Number(el.ants.textContent ?? '0'),
+  fps: () => el.fps.textContent ?? '',
+  queen: () => queen,
+  camera: () => world.cameraPose(),
+};
+
+(window as unknown as { __antidle: typeof playtest }).__antidle = playtest;

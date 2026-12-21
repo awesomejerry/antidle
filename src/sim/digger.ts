@@ -6,6 +6,8 @@
  * the ants walk are holes the digger can walk.
  */
 
+import { SURFACE_Y } from './constants';
+
 export const DIGGER_RADIUS = 0.22;
 export const DIGGER_HEIGHT = 0.78;
 export const DIGGER_EYE = 0.56;
@@ -13,6 +15,7 @@ export const DIGGER_REACH = 4.25;
 export const WALK_SPEED = 3.5;
 export const GRAVITY = 22;
 export const JUMP_SPEED = 7.1;
+export const CLIMB_SPEED = 4.4;
 export const DIG_BLOCK_RADIUS = 0.45;
 
 export interface DiggerPose {
@@ -30,6 +33,8 @@ export interface DiggerInput {
   forward: number;
   strafe: number;
   jump: boolean;
+  /** Held climb. Also used when walking into a shaft wall. */
+  climb: boolean;
 }
 
 export interface VoxelWorld {
@@ -88,6 +93,32 @@ function onGround(world: VoxelWorld, x: number, y: number, z: number): boolean {
   return !overlaps(world, x, y, z) && overlaps(world, x, y - 0.03, z);
 }
 
+function touchingWall(world: VoxelWorld, x: number, y: number, z: number): boolean {
+  return (
+    overlaps(world, x + 0.08, y, z) ||
+    overlaps(world, x - 0.08, y, z) ||
+    overlaps(world, x, y, z + 0.08) ||
+    overlaps(world, x, y, z - 0.08)
+  );
+}
+
+/** Three or more solid sides at torso height: a one-cell shaft or a tight corner. */
+export function inNarrowShaft(world: VoxelWorld, x: number, y: number, z: number): boolean {
+  const ix = Math.floor(x);
+  const iy = Math.floor(y + 0.35);
+  const iz = Math.floor(z);
+  let walls = 0;
+  if (collisionSolid(world, ix + 1, iy, iz)) walls += 1;
+  if (collisionSolid(world, ix - 1, iy, iz)) walls += 1;
+  if (collisionSolid(world, ix, iy, iz + 1)) walls += 1;
+  if (collisionSolid(world, ix, iy, iz - 1)) walls += 1;
+  return walls >= 3;
+}
+
+export function canClimb(world: VoxelWorld, x: number, y: number, z: number): boolean {
+  return touchingWall(world, x, y, z) || inNarrowShaft(world, x, y, z);
+}
+
 function slide(
   world: VoxelWorld,
   x: number,
@@ -133,6 +164,7 @@ function stepOnce(pose: DiggerPose, input: DiggerInput, dt: number, world: Voxel
     const stepped = slide(world, x, y + 1, z, dx, 0, 0);
     if (!stepped.hit) moved = { ...stepped, y: y + 1 };
   }
+  const hitWallX = moved.hit;
   x = moved.x;
 
   const dz = wishZ * WALK_SPEED * dt;
@@ -141,11 +173,19 @@ function stepOnce(pose: DiggerPose, input: DiggerInput, dt: number, world: Voxel
     const stepped = slide(world, x, y + 1, z, 0, 0, dz);
     if (!stepped.hit) moved = { ...stepped, y: y + 1 };
   }
+  const hitWallZ = moved.hit;
   z = moved.z;
   y = moved.y;
 
-  if (input.jump && onGround(world, x, y, z)) vy = JUMP_SPEED;
-  vy = Math.max(-18, vy - GRAVITY * dt);
+  const pressedWall = hitWallX || hitWallZ;
+  const climbing =
+    canClimb(world, x, y, z) && (input.climb || (input.forward > 0.1 && pressedWall && inNarrowShaft(world, x, y, z)));
+  if (climbing) {
+    vy = CLIMB_SPEED;
+  } else {
+    if (input.jump && onGround(world, x, y, z)) vy = JUMP_SPEED;
+    vy = Math.max(-18, vy - GRAVITY * dt);
+  }
   const vertical = slide(world, x, y, z, 0, vy * dt, 0);
   const landed = vertical.hit && vy < 0;
   const bumped = vertical.hit && vy > 0;
@@ -155,12 +195,43 @@ function stepOnce(pose: DiggerPose, input: DiggerInput, dt: number, world: Voxel
   return { ...pose, x, y, z, vx: wishX, vz: wishZ, vy };
 }
 
+/** When a climb clears the rim of a shaft, step onto neighboring solid ground. */
+export function mantleFromShaft(
+  pose: DiggerPose,
+  world: VoxelWorld,
+  surfaceY: number,
+): DiggerPose {
+  if (pose.y < surfaceY - 0.2) return pose;
+  if (onGround(world, pose.x, pose.y, pose.z)) return pose;
+  const offsets: Array<[number, number]> = [
+    [1, 0],
+    [-1, 0],
+    [0, 1],
+    [0, -1],
+    [1, 1],
+    [1, -1],
+    [-1, 1],
+    [-1, -1],
+  ];
+  for (const [dx, dz] of offsets) {
+    const x = Math.floor(pose.x) + dx + 0.5;
+    const z = Math.floor(pose.z) + dz + 0.5;
+    if (!overlaps(world, x, surfaceY, z) && onGround(world, x, surfaceY, z)) {
+      return { ...pose, x, y: surfaceY, z, vy: 0 };
+    }
+  }
+  return pose;
+}
+
 export function stepDigger(pose: DiggerPose, input: DiggerInput, dt: number, world: VoxelWorld): DiggerPose {
   const capped = Math.min(0.05, Math.max(0, dt));
   const steps = Math.max(1, Math.ceil(capped / SUBSTEP));
   const h = capped / steps;
   let current = pose;
   for (let i = 0; i < steps; i++) current = stepOnce(current, input, h, world);
+  if (input.climb || input.forward > 0.1) {
+    current = mantleFromShaft(current, world, SURFACE_Y);
+  }
   return current;
 }
 
@@ -309,4 +380,41 @@ export function spawnDigger(world: VoxelWorld, surfaceY: number): DiggerPose {
     }
   }
   return { x, y, z, vx: 0, vy: 0, vz: 0, yaw: 0.2, pitch: -0.32 };
+}
+
+function standAt(world: VoxelWorld, x: number, z: number, surfaceY: number): DiggerPose | null {
+  let y = surfaceY;
+  for (let i = 0; i < world.h + 2; i++) {
+    if (!overlaps(world, x, y, z) && onGround(world, x, y, z)) {
+      return { x, y, z, vx: 0, vy: 0, vz: 0, yaw: 0, pitch: -0.2 };
+    }
+    y -= 1;
+    if (y < 1) break;
+  }
+  return null;
+}
+
+/**
+ * Lift the digger back to open ground. A clear shaft rises in place; otherwise
+ * the nearest surface column that can hold the body is used.
+ */
+export function returnToSurface(pose: DiggerPose, world: VoxelWorld, surfaceY: number): DiggerPose {
+  const here = standAt(world, pose.x, pose.z, surfaceY);
+  if (here && here.y >= surfaceY - 0.05) {
+    return { ...here, yaw: pose.yaw, pitch: pose.pitch };
+  }
+  for (let radius = 0; radius <= 6; radius++) {
+    for (let dz = -radius; dz <= radius; dz++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+        const x = Math.floor(pose.x) + dx + 0.5;
+        const z = Math.floor(pose.z) + dz + 0.5;
+        const stand = standAt(world, x, z, surfaceY);
+        if (stand && stand.y >= surfaceY - 0.05) {
+          return { ...stand, yaw: pose.yaw, pitch: pose.pitch };
+        }
+      }
+    }
+  }
+  return here ? { ...here, yaw: pose.yaw, pitch: pose.pitch } : { ...pose, y: surfaceY, vy: 0 };
 }
