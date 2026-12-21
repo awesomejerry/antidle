@@ -89,6 +89,44 @@ describe('marching cubes', () => {
     expect(maxX).toBeLessThan(5.1);
   });
 
+  it('underground soil changes color with depth and keeps grain', () => {
+    const w = 9;
+    const h = 12;
+    const d = 9;
+    const surfaceY = 10;
+    const solid = emptySolid(w, h, d, (_x, y) => y < surfaceY);
+    solid[4 + w * (8 + h * 4)] = 0;
+    solid[4 + w * (3 + h * 4)] = 0;
+    const mesh = buildIsosurface({ solid, w, h, d, surfaceY });
+    const sample = (minY: number, maxY: number): [number, number, number] => {
+      let r = 0;
+      let g = 0;
+      let b = 0;
+      let n = 0;
+      for (let i = 0; i < mesh.positions.length; i += 3) {
+        const y = mesh.positions[i + 1];
+        if (y < minY || y > maxY) continue;
+        if (mesh.normals[i + 1] > 0.7) continue;
+        r += mesh.colors[i];
+        g += mesh.colors[i + 1];
+        b += mesh.colors[i + 2];
+        n++;
+      }
+      expect(n).toBeGreaterThan(4);
+      return [r / n, g / n, b / n];
+    };
+    const shallow = sample(7.6, 8.6);
+    const deep = sample(2.6, 3.6);
+    const delta =
+      Math.abs(shallow[0] - deep[0]) + Math.abs(shallow[1] - deep[1]) + Math.abs(shallow[2] - deep[2]);
+    expect(delta).toBeGreaterThan(0.04);
+    const grains = new Set<string>();
+    for (let i = 0; i < mesh.colors.length; i += 3) {
+      grains.add(mesh.colors[i].toFixed(3));
+    }
+    expect(grains.size).toBeGreaterThan(6);
+  });
+
   it('carving an interior voxel adds surface', () => {
     const w = 9;
     const h = 9;

@@ -30,6 +30,7 @@ if (!app) throw new Error('missing app root');
 
 const canvas = document.createElement('canvas');
 canvas.id = 'view';
+canvas.tabIndex = 0;
 const vignette = document.createElement('div');
 vignette.id = 'vignette';
 const hud = document.createElement('div');
@@ -426,7 +427,11 @@ window.addEventListener('keydown', (event) => {
     if (!event.repeat) jumpQueued = true;
     return;
   }
-  if ((event.code === 'KeyR' || event.key === 'r' || event.key === 'R') && !event.repeat && viewMode === 'digger') {
+  if ((event.code === 'KeyR' || event.key === 'r' || event.key === 'R') && !event.repeat) {
+    const target = event.target;
+    if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement) return;
+    event.preventDefault();
+    if (viewMode !== 'digger') setView('digger');
     const voxels = voxelWorld();
     if (pose && voxels) pose = returnToSurface(pose, voxels, SURFACE_Y);
     return;

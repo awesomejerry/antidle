@@ -109,26 +109,45 @@ function normalAt(
   return [dx / len, dy / len, dz / len];
 }
 
-function colorAt(wy: number, normal: [number, number, number], surfaceY: number): [number, number, number] {
+function hash3(x: number, y: number, z: number): number {
+  const n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453;
+  return n - Math.floor(n);
+}
+
+function strataColor(depth: number): [number, number, number] {
+  // Topsoil, loam, clay, then deep earth. Depth is world units below the grass.
+  if (depth < 1.15) return [0.46, 0.3, 0.18];
+  if (depth < 3.2) return [0.62, 0.4, 0.2];
+  if (depth < 6.2) return [0.68, 0.3, 0.16];
+  return [0.34, 0.22, 0.16];
+}
+
+function colorAt(
+  wx: number,
+  wy: number,
+  wz: number,
+  normal: [number, number, number],
+  surfaceY: number,
+): [number, number, number] {
   const up = Math.max(0, normal[1]);
   const grassBand = wy > surfaceY - 0.45 ? 1 : 0;
   const grass = up * up * grassBand;
-  const soilR = 0.62;
-  const soilG = 0.4;
-  const soilB = 0.24;
+  const depth = Math.max(0, surfaceY - wy);
+  const strata = strataColor(depth);
+  const grain = 0.84 + 0.28 * hash3(wx * 1.7, wy * 1.9, wz * 1.7);
+  const band = 0.94 + 0.12 * Math.sin(wy * 2.4 + hash3(wx, 0, wz) * 1.5);
   const grassR = 0.46;
   const grassG = 0.66;
   const grassB = 0.3;
-  let r = soilR * (1 - grass) + grassR * grass;
-  let g = soilG * (1 - grass) + grassG * grass;
-  let b = soilB * (1 - grass) + grassB * grass;
-  const sky = 0.72 + 0.28 * (normal[1] * 0.5 + 0.5);
-  const depth = Math.max(0, Math.min(1, (surfaceY - wy) / Math.max(1, surfaceY)));
-  const cave = 1 - depth * 0.22;
+  let r = strata[0] * grain * band * (1 - grass) + grassR * grass;
+  let g = strata[1] * grain * band * (1 - grass) + grassG * grass;
+  let b = strata[2] * grain * band * (1 - grass) + grassB * grass;
+  const sky = 0.7 + 0.3 * (normal[1] * 0.5 + 0.5);
+  const cave = 1 - Math.min(1, depth / Math.max(1, surfaceY)) * 0.12;
   // Side walls and ceilings of a dug cell read darker than the soil mass,
   // so a shaft stays a dark opening instead of blending into the cut.
   const cavity =
-    wy < surfaceY - 0.35 ? 1 - 0.34 * (1 - Math.max(0, normal[1])) : 1;
+    wy < surfaceY - 0.35 ? 1 - 0.28 * (1 - Math.max(0, normal[1])) : 1;
   const light = sky * cave * cavity;
   r *= light;
   g *= light;
@@ -160,7 +179,7 @@ export function buildIsosurface(query: MeshQuery): MeshData {
     const found = weld.get(key);
     if (found !== undefined) return found;
     const normal = normalAt(solid, w, h, d, wx, wy, wz);
-    const color = colorAt(wy, normal, surfaceY);
+    const color = colorAt(wx, wy, wz, normal, surfaceY);
     const id = positions.length / 3;
     positions.push(wx, wy, wz);
     normals.push(normal[0], normal[1], normal[2]);

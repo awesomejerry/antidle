@@ -15,7 +15,7 @@ export const DIGGER_REACH = 4.25;
 export const WALK_SPEED = 3.5;
 export const GRAVITY = 22;
 export const JUMP_SPEED = 7.1;
-export const CLIMB_SPEED = 3.6;
+export const CLIMB_SPEED = 4.4;
 export const DIG_BLOCK_RADIUS = 0.45;
 
 export interface DiggerPose {

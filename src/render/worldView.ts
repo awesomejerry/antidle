@@ -214,9 +214,7 @@ export class WorldView {
   private readonly digger: Group;
   private readonly diggerMats: MeshStandardMaterial[] = [];
   private readonly diggerShadow: Mesh;
-  private readonly aimBox: Mesh;
   private readonly aimEdge: LineSegments;
-  private readonly aimFill: Mesh;
   private pilot = false;
   private pilotFirst = false;
   private pilotMoving = false;
@@ -365,9 +363,9 @@ export class WorldView {
     this.scene.add(this.queen);
     this.queenLight = new PointLight(0xffc56a, 0, 7, 2);
     this.scene.add(this.queenLight);
-    this.headlamp = new PointLight(0xffe2b0, 0, 9, 1.6);
+    this.headlamp = new PointLight(0xffe2b0, 0, 16, 1.15);
     this.scene.add(this.headlamp);
-    this.headSpot = new SpotLight(0xfff0cc, 0, 11, 0.62, 0.45, 1.4);
+    this.headSpot = new SpotLight(0xfff0cc, 0, 18, 0.78, 0.32, 1.05);
     this.headSpot.target.position.set(0, 0, 1);
     this.scene.add(this.headSpot);
     this.scene.add(this.headSpot.target);
@@ -466,48 +464,19 @@ export class WorldView {
     this.diggerShadow.rotation.x = -Math.PI / 2;
     this.diggerShadow.visible = false;
     this.scene.add(this.diggerShadow);
-    const aimGeo = new BoxGeometry(1.02, 1.02, 1.02);
-    this.aimFill = new Mesh(
-      aimGeo,
-      new MeshBasicMaterial({
-        color: 0xf0c36a,
-        transparent: true,
-        opacity: 0.16,
-        depthWrite: false,
-        side: DoubleSide,
-      }),
-    );
-    this.aimFill.visible = false;
-    this.aimFill.renderOrder = 6;
-    this.scene.add(this.aimFill);
+    const aimGeo = new BoxGeometry(1.04, 1.04, 1.04);
     this.aimEdge = new LineSegments(
       new EdgesGeometry(aimGeo),
       new LineBasicMaterial({
         color: 0xffe7a0,
         depthTest: false,
         transparent: true,
-        opacity: 0.95,
+        opacity: 0.98,
       }),
     );
     this.aimEdge.visible = false;
     this.aimEdge.renderOrder = 8;
     this.scene.add(this.aimEdge);
-    this.aimBox = new Mesh(
-      new PlaneGeometry(0.92, 0.92),
-      new MeshBasicMaterial({
-        color: 0xf0c36a,
-        transparent: true,
-        opacity: 0.55,
-        depthWrite: false,
-        side: DoubleSide,
-        polygonOffset: true,
-        polygonOffsetFactor: -3,
-        polygonOffsetUnits: -3,
-      }),
-    );
-    this.aimBox.visible = false;
-    this.aimBox.renderOrder = 7;
-    this.scene.add(this.aimBox);
 
     const stencilBase = (): MeshBasicMaterial => {
       const material = new MeshBasicMaterial();
@@ -754,31 +723,19 @@ export class WorldView {
 
   setAimBlock(
     cell: { x: number; y: number; z: number } | null,
-    nx: number,
-    ny: number,
-    nz: number,
+    _nx: number,
+    _ny: number,
+    _nz: number,
     blocked: boolean,
   ): void {
     if (!cell) {
       this.hideAim();
       return;
     }
-    const color = blocked ? 0xe15a48 : 0xf0c36a;
     const edge = blocked ? 0xffb0a4 : 0xffe7a0;
-    this.aimFill.visible = true;
     this.aimEdge.visible = true;
-    this.aimBox.visible = true;
-    this.aimFill.position.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
-    this.aimEdge.position.copy(this.aimFill.position);
-    this.aimBox.position.set(cell.x + 0.5 + nx * 0.52, cell.y + 0.5 + ny * 0.52, cell.z + 0.5 + nz * 0.52);
-    const out = this.aimBox.position.clone();
-    out.x += nx;
-    out.y += ny;
-    out.z += nz;
-    this.aimBox.lookAt(out);
-    (this.aimFill.material as MeshBasicMaterial).color.set(color);
+    this.aimEdge.position.set(cell.x + 0.5, cell.y + 0.5, cell.z + 0.5);
     (this.aimEdge.material as LineBasicMaterial).color.set(edge);
-    (this.aimBox.material as MeshBasicMaterial).color.set(color);
   }
 
   cameraPose(): { x: number; y: number; z: number } {
@@ -794,8 +751,6 @@ export class WorldView {
   }
 
   private hideAim(): void {
-    this.aimBox.visible = false;
-    this.aimFill.visible = false;
     this.aimEdge.visible = false;
   }
 
@@ -962,11 +917,11 @@ export class WorldView {
       return;
     }
     const underground = Math.min(1, Math.max(0, (SURFACE_Y - 0.15 - pose.y) / 1.4));
-    this.ambient.intensity = 0.48 - underground * 0.28;
-    this.hemi.intensity = 0.72 - underground * 0.42;
-    this.headlamp.intensity = 0.7 + underground * 2.6;
-    this.headSpot.intensity = 0.4 + underground * 3.2;
-    this.caveFill.intensity = 0.2 + underground * 1.25;
+    this.ambient.intensity = 0.48 - underground * 0.3;
+    this.hemi.intensity = 0.72 - underground * 0.46;
+    this.headlamp.intensity = 1.6 + underground * 5.6;
+    this.headSpot.intensity = 1.2 + underground * 8.0;
+    this.caveFill.intensity = 0.18 + underground * 0.85;
     const lookX = Math.sin(pose.yaw) * Math.cos(pose.pitch);
     const lookY = Math.sin(pose.pitch);
     const lookZ = Math.cos(pose.yaw) * Math.cos(pose.pitch);
@@ -977,8 +932,8 @@ export class WorldView {
     this.caveFill.position.set(pose.x, pose.y + 0.35, pose.z);
     if (this.scene.fog instanceof Fog) {
       this.scene.fog.color.set(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
-      this.scene.fog.near = underground > 0.4 ? 9 : 55;
-      this.scene.fog.far = underground > 0.4 ? 28 : 120;
+      this.scene.fog.near = underground > 0.4 ? 11 : 55;
+      this.scene.fog.far = underground > 0.4 ? 32 : 120;
     }
   }
 
