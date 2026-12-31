@@ -9,6 +9,13 @@ export const WORKER_RADIUS = WORKER_WIDTH / 2;
 /** Light touching is allowed. A more negative gap is interpenetration. */
 export const BODY_GAP_MIN = -0.03;
 
+/** Queen mesh at scale 1. Same origin convention as the worker. */
+export const QUEEN_WIDTH = 0.513;
+export const QUEEN_HEIGHT = 0.441;
+export const QUEEN_BACK = 0.491;
+export const QUEEN_FRONT = 0.379;
+export const QUEEN_FOOT = -0.062;
+
 export interface BodyPose {
   x: number;
   y: number;
@@ -62,17 +69,32 @@ export function workerCapsule(pose: BodyPose): Capsule {
   };
 }
 
-function corners(pose: BodyPose): Array<{ x: number; y: number; z: number }> {
+function corners(
+  pose: BodyPose,
+  halfW: number,
+  y0: number,
+  y1: number,
+  back: number,
+  front: number,
+): Array<{ x: number; y: number; z: number }> {
   const out = [];
-  for (const lx of [-WORKER_WIDTH / 2, WORKER_WIDTH / 2]) {
-    for (const ly of [0, WORKER_HEIGHT]) {
-      for (const lz of [-WORKER_BACK, WORKER_FRONT]) {
+  for (const lx of [-halfW, halfW]) {
+    for (const ly of [y0, y1]) {
+      for (const lz of [-back, front]) {
         const p = rotate(pose, lx, ly, lz);
         out.push({ x: pose.x + p.x, y: pose.y + p.y, z: pose.z + p.z });
       }
     }
   }
   return out;
+}
+
+function workerCorners(pose: BodyPose): Array<{ x: number; y: number; z: number }> {
+  return corners(pose, WORKER_WIDTH / 2, 0, WORKER_HEIGHT, WORKER_BACK, WORKER_FRONT);
+}
+
+function queenCorners(pose: BodyPose): Array<{ x: number; y: number; z: number }> {
+  return corners(pose, QUEEN_WIDTH / 2, QUEEN_FOOT, QUEEN_FOOT + QUEEN_HEIGHT, QUEEN_BACK, QUEEN_FRONT);
 }
 
 function axes(pose: BodyPose): Array<{ x: number; y: number; z: number }> {
@@ -94,10 +116,22 @@ function project(points: Array<{ x: number; y: number; z: number }>, axis: { x: 
 export function bodyGap(a: BodyPose, b: BodyPose): number {
   const reach = WORKER_LENGTH + WORKER_WIDTH;
   if (Math.hypot(a.x - b.x, a.y - b.y, a.z - b.z) > reach) return 1;
-  const ca = corners(a);
-  const cb = corners(b);
-  const aa = axes(a);
-  const bb = axes(b);
+  return boxGap(workerCorners(a), workerCorners(b), axes(a), axes(b));
+}
+
+/** Gap between a worker body and the queen mesh. */
+export function queenGap(worker: BodyPose, queen: BodyPose): number {
+  const reach = WORKER_LENGTH + QUEEN_BACK + QUEEN_FRONT;
+  if (Math.hypot(worker.x - queen.x, worker.y - queen.y, worker.z - queen.z) > reach) return 1;
+  return boxGap(workerCorners(worker), queenCorners(queen), axes(worker), axes(queen));
+}
+
+function boxGap(
+  ca: Array<{ x: number; y: number; z: number }>,
+  cb: Array<{ x: number; y: number; z: number }>,
+  aa: Array<{ x: number; y: number; z: number }>,
+  bb: Array<{ x: number; y: number; z: number }>,
+): number {
   const tests = [...aa, ...bb];
   for (const left of aa) {
     for (const right of bb) {

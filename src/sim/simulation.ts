@@ -30,7 +30,7 @@ import {
 } from './constants';
 import { diffuse, evaporate } from './pheromone';
 import { makeRng } from './rng';
-import { BODY_GAP_MIN, bodyGap, capsuleSamples, type BodyPose } from './body';
+import { BODY_GAP_MIN, bodyGap, capsuleSamples, queenGap, type BodyPose } from './body';
 import { chamberSlotCount, preferredSlots, shaftPose, shaftSlotCount, slotPose, surfaceSlotCount, tunnelSlotCount } from './slots';
 
 const DIRS: ReadonlyArray<readonly [number, number, number]> = [
@@ -851,8 +851,16 @@ export class Simulation {
         if (this.tickCount < this.ants[j].emergeAt) continue;
         gap = Math.min(gap, bodyGap(this.bodyPose(this.ants[i]), this.bodyPose(this.ants[j])));
       }
+      const queen = this.queenPose();
+      if (queen) gap = Math.min(gap, queenGap(this.bodyPose(this.ants[i]), queen));
     }
     return gap;
+  }
+
+  queenPose(): BodyPose | null {
+    if (!this.queen) return null;
+    const y = this.hasFloor(this.queen.x, this.queen.y, this.queen.z) ? this.queen.y + 0.04 : this.queen.y + 0.2;
+    return { x: this.queen.x + 0.5, y, z: this.queen.z + 0.5, yaw: 0, roll: 0, pitch: 0 };
   }
 
   bodyOutsideCavity(): boolean {
@@ -878,6 +886,33 @@ export class Simulation {
   /** Push overlapping bodies apart, then put anyone pushed into soil back in the cavity. */
   private separateAnts(): void {
     for (let iter = 0; iter < 12; iter++) {
+      const queen = this.queenPose();
+      if (queen) {
+        for (const ant of this.ants) {
+          if (this.tickCount < ant.emergeAt) continue;
+          const gap = queenGap(this.bodyPose(ant), queen);
+          if (gap >= BODY_GAP_MIN) continue;
+          let dx = ant.x - queen.x;
+          let dz = ant.z - queen.z;
+          let dist = Math.hypot(dx, dz);
+          if (dist < 1e-4) {
+            dx = 0.04;
+            dz = 0.02;
+            dist = Math.hypot(dx, dz);
+          }
+          const push = BODY_GAP_MIN - gap + 0.02;
+          const ax = ant.x;
+          const ay = ant.y;
+          const az = ant.z;
+          ant.x += (dx / dist) * push;
+          ant.z += (dz / dist) * push;
+          if (this.poseOutsideCavity(ant)) {
+            ant.x = ax;
+            ant.y = ay;
+            ant.z = az;
+          }
+        }
+      }
       for (let i = 0; i < this.ants.length; i++) {
         const a = this.ants[i];
         if (this.tickCount < a.emergeAt) continue;
