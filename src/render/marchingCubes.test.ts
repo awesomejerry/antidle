@@ -127,6 +127,38 @@ describe('marching cubes', () => {
     expect(grains.size).toBeGreaterThan(6);
   });
 
+  it('lights a shaft floor more than the shaft walls', () => {
+    const w = 9;
+    const h = 12;
+    const d = 9;
+    const surfaceY = 10;
+    const solid = emptySolid(w, h, d, (_x, y) => y < surfaceY);
+    for (let y = 4; y < surfaceY; y++) solid[4 + w * (y + h * 4)] = 0;
+    const mesh = buildIsosurface({ solid, w, h, d, surfaceY });
+    let floor = 0;
+    let floorN = 0;
+    let wall = 0;
+    let wallN = 0;
+    for (let i = 0; i < mesh.positions.length; i += 3) {
+      const x = mesh.positions[i];
+      const y = mesh.positions[i + 1];
+      const z = mesh.positions[i + 2];
+      if (x < 3.4 || x > 5.6 || z < 3.4 || z > 5.6) continue;
+      if (y < 3.7 || y > 8.2) continue;
+      const lum = mesh.colors[i] + mesh.colors[i + 1] + mesh.colors[i + 2];
+      if (mesh.normals[i + 1] > 0.45 && y < 4.6) {
+        floor += lum;
+        floorN++;
+      } else if (Math.abs(mesh.normals[i + 1]) < 0.4 && y > 4.8) {
+        wall += lum;
+        wallN++;
+      }
+    }
+    expect(floorN).toBeGreaterThan(0);
+    expect(wallN).toBeGreaterThan(4);
+    expect(floor / floorN).toBeGreaterThan((wall / wallN) * 1.8);
+  });
+
   it('carving an interior voxel adds surface', () => {
     const w = 9;
     const h = 9;

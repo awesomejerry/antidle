@@ -161,6 +161,7 @@ export function resolveDiggerCamera(
   pose: DiggerCameraPose,
   firstPerson: boolean,
   world: VoxelWorld,
+  climbing = false,
 ): DiggerCameraResult {
   if (firstPerson) {
     const cx = Math.floor(pose.x) + 0.5;
@@ -203,12 +204,13 @@ export function resolveDiggerCamera(
   if (space.shaft || (lookingDown && underground)) {
     const cx = Math.floor(pose.x) + 0.5;
     const cz = Math.floor(pose.z) + 0.5;
+    const shaftClimb = space.shaft && climbing;
     desired = {
       x: cx,
-      y: Math.min(SURFACE_Y - 0.25, pose.y + (lookingDown ? 2.45 : 1.55)),
+      y: Math.min(SURFACE_Y + (shaftClimb ? 0.55 : -0.25), pose.y + (lookingDown || shaftClimb ? 2.35 : 1.55)),
       z: cz,
     };
-    reach = lookingDown ? 2.1 : 2.4;
+    reach = lookingDown || shaftClimb ? 2.1 : 2.4;
   } else if (space.tunnel) {
     desired = {
       x: pose.x - fx * 1.45,
@@ -256,12 +258,15 @@ export function resolveDiggerCamera(
   if (gap < 0.5) fade = Math.max(fade, 0.92);
   // Looking down a shaft, the body sits between the lens and the floor.
   if ((space.shaft || underground) && lookingDown) fade = Math.max(fade, 0.72);
-  // In a shaft the lens sits above the digger, so look along pitch from the
-  // camera or the center ray hits the wall. On the surface, look toward the
-  // digger's aim so the character and the target cell stay in frame.
-  const target =
-    space.shaft || (underground && lookingDown)
-      ? lookFrom(resolved, pose, reach)
+  const pitched = lookFrom(resolved, pose, reach);
+  // Climbing a narrow shaft while facing a wall fills the frame with soil.
+  // Sit in the open column and look down at the digger instead.
+  const shaftClimb = space.shaft && climbing;
+  if (shaftClimb) fade = Math.min(fade, 0.12);
+  const target = shaftClimb
+    ? { x: pose.x, y: pose.y + 0.38, z: pose.z }
+    : space.shaft || (underground && lookingDown)
+      ? pitched
       : lookFrom(
           { x: pose.x, y: pose.y + DIGGER_EYE, z: pose.z },
           pose,

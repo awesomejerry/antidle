@@ -223,6 +223,7 @@ export class WorldView {
   private pilot = false;
   private pilotFirst = false;
   private pilotMoving = false;
+  private pilotClimbing = false;
   private pilotPose: { x: number; y: number; z: number; yaw: number; pitch: number } | null = null;
   private lastCamera: DiggerCameraResult | null = null;
   private cameraReady = false;
@@ -238,7 +239,6 @@ export class WorldView {
   private snapInterval = 100;
   private smell = false;
   private followId: number | null = null;
-  private followReady = false;
   private queenBaseY = 0;
   private queenPresent = false;
   private readonly debris: InstancedMesh;
@@ -639,6 +639,7 @@ export class WorldView {
   setSmell(on: boolean): void {
     if (this.smell === on) return;
     this.smell = on;
+    this.pheroMat.opacity = on ? 0.62 : 0.42;
     this.soilMat.color.set(on ? 0xc8c0b8 : 0xffffff);
     this.antMat.emissive.set(on ? 0x6a3018 : 0x1c0c08);
     this.antMat.emissiveIntensity = on ? 0.42 : 0.12;
@@ -707,11 +708,13 @@ export class WorldView {
     pilot: boolean,
     firstPerson: boolean,
     moving: boolean,
+    climbing = false,
   ): void {
     this.pilotPose = pose;
     this.pilot = pilot;
     this.pilotFirst = firstPerson;
     this.pilotMoving = moving;
+    this.pilotClimbing = climbing;
     if (pilot) this.controls.enabled = false;
   }
 
@@ -918,7 +921,7 @@ export class WorldView {
     pose: { x: number; y: number; z: number; yaw: number; pitch: number },
     firstPerson: boolean,
   ): void {
-    const resolved = resolveDiggerCamera(pose, firstPerson, this.voxelWorld());
+    const resolved = resolveDiggerCamera(pose, firstPerson, this.voxelWorld(), this.pilotClimbing);
     this.lastCamera = resolved;
     this.camera.near = resolved.near;
     this.camera.fov = resolved.fov;
@@ -989,21 +992,30 @@ export class WorldView {
       return;
     }
     const underground = Math.min(1, Math.max(0, (SURFACE_Y - 0.15 - pose.y) / 1.4));
-    this.ambient.intensity = 0.34 - underground * 0.08;
-    this.hemi.intensity = 0.42 - underground * 0.12;
     const lookingDown = pose.pitch < -0.85;
-    this.headlamp.intensity = 1.15 + underground * (lookingDown ? 2.6 : 2.0);
-    this.headSpot.intensity = 0.8 + underground * (lookingDown ? 3.1 : 2.4);
-    this.caveFill.intensity = 0.22 + underground * 0.45;
-    this.renderer.toneMappingExposure = 1.02 - underground * 0.06;
+    this.ambient.intensity = lookingDown ? 0.2 : 0.34 - underground * 0.08;
+    this.hemi.intensity = lookingDown ? 0.22 : 0.42 - underground * 0.12;
+    this.headlamp.intensity = lookingDown ? 0.22 + underground * 0.15 : 1.15 + underground * 2.0;
+    this.headSpot.intensity = lookingDown ? 3.4 + underground * 6.2 : 0.8 + underground * 2.4;
+    this.headSpot.angle = lookingDown ? 0.46 : 0.62;
+    this.headSpot.penumbra = lookingDown ? 0.34 : 0.55;
+    this.headSpot.decay = lookingDown ? 0.95 : 1.7;
+    this.headSpot.distance = lookingDown ? 12 : 14;
+    this.caveFill.intensity = lookingDown ? 1.55 + underground * 1.2 : 0.22 + underground * 0.45;
+    this.caveFill.distance = lookingDown ? 6.2 : 6;
+    this.renderer.toneMappingExposure = lookingDown ? 1.16 : 1.02 - underground * 0.06;
     const lookX = Math.sin(pose.yaw) * Math.cos(pose.pitch);
     const lookY = Math.sin(pose.pitch);
     const lookZ = Math.cos(pose.yaw) * Math.cos(pose.pitch);
     this.headlamp.position.set(pose.x + lookX * 0.18, pose.y + 0.52, pose.z + lookZ * 0.18);
-    this.headSpot.position.set(pose.x + lookX * 0.12, pose.y + 0.54, pose.z + lookZ * 0.12);
-    this.headSpot.target.position.set(pose.x + lookX * 4, pose.y + 0.54 + lookY * 4, pose.z + lookZ * 4);
+    this.headSpot.position.set(pose.x + lookX * 0.06, pose.y + (lookingDown ? 0.48 : 0.54), pose.z + lookZ * 0.06);
+    this.headSpot.target.position.set(
+      pose.x + lookX * (lookingDown ? 0.15 : 4),
+      lookingDown ? pose.y - 3.4 : pose.y + 0.54 + lookY * 4,
+      pose.z + lookZ * (lookingDown ? 0.15 : 4),
+    );
     this.headSpot.target.updateMatrixWorld();
-    this.caveFill.position.set(pose.x, pose.y + 0.35, pose.z);
+    this.caveFill.position.set(pose.x, lookingDown ? pose.y - 2.4 : pose.y + 0.35, pose.z);
     if (this.scene.fog instanceof Fog) {
       this.scene.fog.color.set(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
       this.scene.fog.near = underground > 0.4 ? 11 : 55;
@@ -1013,8 +1025,8 @@ export class WorldView {
 
   follow(id: number | null): void {
     this.followId = id;
-    this.followReady = false;
-    this.camera.near = id === null ? 0.08 : 0.03;
+    this.camera.near = id === null ? 0.08 : 0.04;
+    this.camera.fov = id === null ? 42 : 50;
     this.camera.updateProjectionMatrix();
     this.controls.enabled = id === null;
     if (id === null) {
@@ -1426,7 +1438,7 @@ export class WorldView {
   }
 
   private viewScale(x: number, y: number, z: number): number {
-    if (this.followId !== null) return 1.22;
+    if (this.followId !== null) return 1.32;
     const dist = Math.hypot(this.camera.position.x - x, this.camera.position.y - y, this.camera.position.z - z);
     if (this.pilot) {
       if (dist < 5.5) return 1;
@@ -1451,7 +1463,7 @@ export class WorldView {
         this.camera.position.z - pose.z,
       );
       // Near the lens, workers hide so the nest view stays readable.
-      if (!followed && camDist < 0.95) continue;
+      if (!followed && camDist < (this.followId !== null ? 1.7 : 0.95)) continue;
       const travel = Math.hypot(ghost.toX - ghost.fromX, ghost.toY - ghost.fromY, ghost.toZ - ghost.fromZ);
       const moving = Math.min(1, travel / 0.07);
       const scale = this.viewScale(pose.x, pose.y, pose.z) * (followed ? 1.06 : 1) * (ghost.carrying ? 1.03 : 1);
@@ -1487,7 +1499,7 @@ export class WorldView {
 
   private writePheromone(): void {
     const threshold = this.smell ? 1.1 : 2.0;
-    const boost = this.smell ? 1.05 : 1;
+    const boost = this.smell ? 1.28 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
     const push = (
@@ -1551,28 +1563,32 @@ export class WorldView {
     const pose = this.pose(ghost, alpha);
     const forward = new Vector3(Math.sin(pose.yaw), 0, Math.cos(pose.yaw));
     const underground = pose.y < SURFACE_Y - 0.2;
-    const body = new Vector3(pose.x, pose.y + 0.16, pose.z);
-    const back = underground ? 1.45 : 2.15;
-    const up = underground ? 0.5 : 1.15;
+    const body = new Vector3(pose.x, pose.y + 0.14, pose.z);
+    // Close enough that the worker reads, high enough that the trail around it stays in frame.
+    const back = underground ? 1.25 : 2.15;
+    const up = underground ? 0.52 : 1.32;
     const desired = body.clone().addScaledVector(forward, -back).add(new Vector3(0, up, 0));
-    const resolved = this.pullCameraClear(body, desired, underground ? 1.2 : 2.1, !underground);
-    if (cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.12)) {
-      resolved.copy(body).addScaledVector(forward, -0.62).add(new Vector3(0, 0.38, 0));
+    const resolved = this.pullCameraClear(body, desired, underground ? 0.8 : 1.45, true);
+    const tooClose = resolved.distanceTo(body) < (underground ? 0.85 : 1.7);
+    if (
+      tooClose ||
+      resolved.distanceTo(body) > 3.4 ||
+      this.cameraBlocked(resolved) ||
+      cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.12)
+    ) {
+      const lifted = body
+        .clone()
+        .addScaledVector(forward, underground ? -0.7 : -1.35)
+        .add(new Vector3(0, underground ? 0.85 : 1.85, 0));
+      resolved.copy(this.pullCameraClear(body, lifted, underground ? 0.7 : 1.5, true));
     }
-    const look = body.clone().add(new Vector3(0, 0.08, 0));
-    if (!this.followReady) {
-      this.camera.position.copy(resolved);
-      this.look.copy(look);
-      this.followReady = true;
-    } else {
-      const gap = this.camera.position.distanceTo(resolved);
-      if (gap > 1.2 || this.cameraBlocked(this.camera.position.clone().lerp(resolved, 0.35))) {
-        this.camera.position.copy(resolved);
-      } else {
-        this.camera.position.lerp(resolved, 0.42);
-      }
-      this.look.lerp(look, 0.45);
+    if (this.cameraBlocked(resolved) || resolved.distanceTo(body) < (underground ? 0.7 : 1.55)) {
+      resolved.copy(body).addScaledVector(forward, -1.2).add(new Vector3(0, underground ? 1.1 : 1.7, 0));
     }
+    if (!underground && resolved.y < SURFACE_Y + 0.7) resolved.y = SURFACE_Y + 0.7;
+    // Lock onto the worker every frame so the lens cannot lag onto empty ground.
+    this.camera.position.copy(resolved);
+    this.look.copy(body).addScaledVector(forward, 0.28);
     this.camera.lookAt(this.look);
   }
 

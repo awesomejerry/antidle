@@ -627,7 +627,8 @@ function steerDigger(now: number): void {
       voxels,
     );
     jumpQueued = false;
-    world.syncDigger(pose, true, firstPerson, forward !== 0 || strafe !== 0);
+    const climbing = held.has('Space') || playClimb || pose.vy > 0.8;
+    world.syncDigger(pose, true, firstPerson, forward !== 0 || strafe !== 0, climbing);
     const aim = aimDig(pose, voxels, world.diggerAimRay() ?? undefined);
     placeCrosshair(aim);
     if (mode === 'queen') {
