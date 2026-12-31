@@ -1,4 +1,4 @@
-import { DIG_RADIUS, SIM_HZ } from '../sim/constants';
+import { DIG_RADIUS, PAINT_SUPPLY_MAX, SIM_HZ } from '../sim/constants';
 import type { InMsg, OutMsg } from '../sim/protocol';
 import { Simulation } from '../sim/simulation';
 
@@ -29,11 +29,15 @@ function postSnapshot(): void {
     tick: sim.tickCount,
     simSeconds: sim.simSeconds,
     foodCollected: sim.foodCollected,
+    farFoodCollected: sim.farFoodCollected,
+    paintSupply: sim.paintSupply,
+    paintMax: PAINT_SUPPLY_MAX,
     ants,
     pheroIndex: phero.index,
     pheroValue: phero.value,
+    pheroPainted: phero.painted,
   };
-  post(message, [ants.buffer, phero.index.buffer, phero.value.buffer]);
+  post(message, [ants.buffer, phero.index.buffer, phero.value.buffer, phero.painted.buffer]);
 }
 
 function boot(seed: number, dug: number[], queen: [number, number, number] | null): void {
@@ -84,6 +88,11 @@ function handle(msg: InMsg): void {
       z: msg.z,
     });
     if (result.ok) postSnapshot();
+    return;
+  }
+  if (msg.type === 'paint') {
+    sim.paintStroke(msg.cells, msg.stroke);
+    postSnapshot();
     return;
   }
   if (msg.type === 'setSpeed') {

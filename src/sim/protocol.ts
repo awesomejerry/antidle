@@ -4,6 +4,7 @@ export type InMsg =
   | { type: 'init'; seed: number; dug: number[]; queen: [number, number, number] | null }
   | { type: 'dig'; x: number; y: number; z: number; radius: number }
   | { type: 'placeQueen'; x: number; y: number; z: number }
+  | { type: 'paint'; cells: Array<[number, number, number]>; stroke: number }
   | { type: 'setSpeed'; speed: number }
   | { type: 'reset'; seed: number };
 
@@ -12,9 +13,13 @@ export interface SnapshotMsg {
   tick: number;
   simSeconds: number;
   foodCollected: number;
+  farFoodCollected: number;
+  paintSupply: number;
+  paintMax: number;
   ants: Float32Array;
   pheroIndex: Uint32Array;
   pheroValue: Float32Array;
+  pheroPainted: Float32Array;
 }
 
 export type OutMsg =

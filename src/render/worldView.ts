@@ -11,6 +11,7 @@ import {
   CircleGeometry,
   Color,
   CylinderGeometry,
+  DataTexture,
   DecrementWrapStencilOp,
   DirectionalLight,
   DoubleSide,
@@ -19,8 +20,11 @@ import {
   Group,
   IncrementWrapStencilOp,
   RingGeometry,
+  ClampToEdgeWrapping,
   Fog,
   HemisphereLight,
+  LinearFilter,
+  RGBAFormat,
   InstancedBufferAttribute,
   InstancedMesh,
   LineBasicMaterial,
@@ -42,6 +46,7 @@ import {
   Scene,
   SphereGeometry,
   SRGBColorSpace,
+  UnsignedByteType,
   Vector2,
   Vector3,
   WebGLRenderer,
@@ -68,11 +73,13 @@ import {
   WORLD_D,
   WORLD_H,
   WORLD_W,
+  PHERO_CAP,
+  farFoodCell,
   foodCell,
 } from '../sim/constants';
 
 const CHUNK = 8;
-const PHERO_MAX = 7000;
+const PHERO_MAX = 14000;
 const ANT_MAX = 64;
 const VOID_MAX = 2048;
 
@@ -162,10 +169,10 @@ function makeScentTexture(): CanvasTexture {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('no 2d context');
   const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  gradient.addColorStop(0, 'rgba(255,255,255,0.55)');
-  gradient.addColorStop(0.18, 'rgba(255,255,255,0.32)');
-  gradient.addColorStop(0.42, 'rgba(255,255,255,0.12)');
-  gradient.addColorStop(0.7, 'rgba(255,255,255,0.03)');
+  gradient.addColorStop(0, 'rgba(255,255,255,0.42)');
+  gradient.addColorStop(0.22, 'rgba(255,255,255,0.28)');
+  gradient.addColorStop(0.48, 'rgba(255,255,255,0.14)');
+  gradient.addColorStop(0.74, 'rgba(255,255,255,0.05)');
   gradient.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, size, size);
@@ -184,6 +191,11 @@ export class WorldView {
   private readonly soilMat: MeshStandardMaterial;
   private readonly antMat: AntMaterial;
   private readonly pheroMat: MeshBasicMaterial;
+  private readonly pheroBandMat: MeshBasicMaterial;
+  private readonly pheroBand: Mesh;
+  private readonly pheroTexData: Uint8Array<ArrayBuffer>;
+  private readonly pheroBlurData: Uint8Array<ArrayBuffer>;
+  private readonly pheroTex: DataTexture;
   private readonly queenMat: AntMaterial;
   private readonly foodMat: MeshStandardMaterial;
   private readonly clipPlanes: Plane[] = [];
@@ -248,8 +260,11 @@ export class WorldView {
   private debrisClock = 0;
   private pheroIndex: Uint32Array<ArrayBufferLike> = new Uint32Array();
   private pheroValue: Float32Array<ArrayBufferLike> = new Float32Array();
+  private pheroPainted: Float32Array<ArrayBufferLike> = new Float32Array();
   private pheroDirty = false;
   private readonly food = foodCell(WORLD_W, WORLD_D, SURFACE_Y);
+  private readonly farFood = farFoodCell(WORLD_W, WORLD_D, SURFACE_Y);
+  private readonly paintPreview: Mesh;
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -323,10 +338,54 @@ export class WorldView {
       polygonOffsetFactor: -8,
       polygonOffsetUnits: -8,
     });
+    this.pheroTexData = new Uint8Array(new ArrayBuffer(WORLD_W * WORLD_D * 4));
+    this.pheroBlurData = new Uint8Array(new ArrayBuffer(WORLD_W * WORLD_D * 4));
+    this.pheroTex = new DataTexture(this.pheroBlurData, WORLD_W, WORLD_D, RGBAFormat, UnsignedByteType);
+    this.pheroTex.magFilter = LinearFilter;
+    this.pheroTex.minFilter = LinearFilter;
+    this.pheroTex.wrapS = ClampToEdgeWrapping;
+    this.pheroTex.wrapT = ClampToEdgeWrapping;
+    this.pheroTex.needsUpdate = true;
+    this.pheroBandMat = new MeshBasicMaterial({
+      map: this.pheroTex,
+      transparent: true,
+      depthWrite: false,
+      side: DoubleSide,
+      clippingPlanes: this.clipPlanes,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+      toneMapped: false,
+    });
+    this.pheroBand = new Mesh(new PlaneGeometry(WORLD_W, WORLD_D), this.pheroBandMat);
+    this.pheroBand.rotation.x = -Math.PI / 2;
+    this.pheroBand.position.set(WORLD_W / 2, SURFACE_Y + 0.05, WORLD_D / 2);
+    // PlaneGeometry UV y runs opposite world z after the X rotation.
+    this.pheroTex.flipY = true;
+    this.pheroBand.renderOrder = 3;
+    this.pheroBand.frustumCulled = false;
+    this.scene.add(this.pheroBand);
 
     this.addLights();
     this.addGround();
-    this.addFood();
+    this.addFood(this.food, 0xc4372e, 0xffe08a);
+    this.addFood(this.farFood, 0x6a4ad4, 0xc9b6ff);
+    this.paintPreview = new Mesh(
+      new RingGeometry(0.55, 0.95, 32),
+      new MeshBasicMaterial({
+        color: 0xffe08a,
+        side: DoubleSide,
+        transparent: true,
+        opacity: 1,
+        depthWrite: false,
+        depthTest: false,
+        clippingPlanes: this.clipPlanes,
+      }),
+    );
+    this.paintPreview.rotation.x = -Math.PI / 2;
+    this.paintPreview.visible = false;
+    this.paintPreview.renderOrder = 5;
+    this.scene.add(this.paintPreview);
 
     const worker = createWorkerRig();
     this.workerMouth = worker.mouth;
@@ -346,7 +405,7 @@ export class WorldView {
     this.foodMesh.frustumCulled = false;
     this.scene.add(this.foodMesh);
 
-    const splat = new PlaneGeometry(1, 1);
+    const splat = new CircleGeometry(0.72, 18);
     this.pheroMesh = new InstancedMesh(splat, this.pheroMat, PHERO_MAX);
     this.pheroMesh.count = 0;
     this.pheroMesh.instanceColor = new InstancedBufferAttribute(new Float32Array(PHERO_MAX * 3), 3);
@@ -581,6 +640,7 @@ export class WorldView {
     pheroIndex: Uint32Array<ArrayBufferLike>,
     pheroValue: Float32Array<ArrayBufferLike>,
     now: number,
+    pheroPainted: Float32Array<ArrayBufferLike> = new Float32Array(),
   ): void {
     const interval = this.snapTime === 0 ? 100 : Math.min(250, Math.max(16, now - this.snapTime));
     this.snapInterval = interval;
@@ -633,13 +693,16 @@ export class WorldView {
     }
     this.pheroIndex = pheroIndex;
     this.pheroValue = pheroValue;
+    this.pheroPainted = pheroPainted;
     this.pheroDirty = true;
   }
 
   setSmell(on: boolean): void {
     if (this.smell === on) return;
     this.smell = on;
-    this.pheroMat.opacity = on ? 0.62 : 0.42;
+    this.pheroMat.opacity = on ? 0.7 : 0.42;
+    this.pheroBandMat.opacity = on ? 1 : 0.92;
+    this.pheroDirty = true;
     this.soilMat.color.set(on ? 0xc8c0b8 : 0xffffff);
     this.antMat.emissive.set(on ? 0x6a3018 : 0x1c0c08);
     this.antMat.emissiveIntensity = on ? 0.42 : 0.12;
@@ -769,6 +832,20 @@ export class WorldView {
     this.camera.position.set(cx, cy, cz);
     this.look.copy(this.controls.target);
     this.controls.update();
+  }
+
+  antNear(x: number, z: number): number | null {
+    let best: number | null = null;
+    let bestD = Infinity;
+    for (const ghost of this.ghosts.values()) {
+      if (!ghost.emerged) continue;
+      const d = Math.hypot(ghost.toX - x, ghost.toZ - z);
+      if (d < bestD) {
+        bestD = d;
+        best = ghost.id;
+      }
+    }
+    return best;
   }
 
   firstAntId(): number | null {
@@ -1208,13 +1285,17 @@ export class WorldView {
     this.scene.add(blob);
   }
 
-  private addFood(): void {
-    const groupOrigin = new Vector3(this.food.x + 0.5, SURFACE_Y, this.food.z + 0.5);
+  private addFood(
+    cell: { x: number; y: number; z: number },
+    berryColor: number,
+    ringColor: number,
+  ): void {
+    const groupOrigin = new Vector3(cell.x + 0.5, SURFACE_Y, cell.z + 0.5);
     const berryMat = new MeshStandardMaterial({
-      color: 0xc4372e,
+      color: berryColor,
       roughness: 0.42,
-      emissive: 0x4a120e,
-      emissiveIntensity: 0.45,
+      emissive: berryColor,
+      emissiveIntensity: 0.28,
       clippingPlanes: this.clipPlanes,
     });
     const berry = new Mesh(new SphereGeometry(0.42, 16, 12), berryMat);
@@ -1232,7 +1313,7 @@ export class WorldView {
     const ring = new Mesh(
       new RingGeometry(0.7, 0.95, 28),
       new MeshBasicMaterial({
-        color: 0xffe08a,
+        color: ringColor,
         side: DoubleSide,
         transparent: true,
         opacity: 0.95,
@@ -1254,13 +1335,18 @@ export class WorldView {
       }),
     );
     pole.position.copy(groupOrigin).add(new Vector3(0, 0.95, 0));
-    const light = new PointLight(0xffb060, 1.35, 10, 2);
-    light.position.copy(groupOrigin).add(new Vector3(0, 0.8, 0));
-    this.scene.add(berry, berry2, leaf, pole, ring, light);
+    this.scene.add(berry, berry2, leaf, pole, ring);
+    if (berryColor === 0xc4372e) {
+      const light = new PointLight(0xffb060, 1.35, 10, 2);
+      light.position.copy(groupOrigin).add(new Vector3(0, 0.8, 0));
+      this.scene.add(light);
+    }
   }
 
   private touchClipping(): void {
-    const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat];
+    const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat, this.pheroBandMat];
+    const previewMat = this.paintPreview.material;
+    if (!Array.isArray(previewMat)) previewMat.needsUpdate = true;
     for (const material of materials) material.needsUpdate = true;
     for (const mesh of [this.brush, this.queenBox, this.queenEdge, this.queenMark]) {
       const material = mesh.material;
@@ -1497,11 +1583,100 @@ export class WorldView {
     if (this.antMesh.instanceColor) this.antMesh.instanceColor.needsUpdate = true;
   }
 
+  setPaintPreview(cell: { x: number; y: number; z: number } | null): void {
+    if (!cell) {
+      this.paintPreview.visible = false;
+      return;
+    }
+    this.paintPreview.position.set(cell.x + 0.5, cell.y + 0.16, cell.z + 0.5);
+    this.paintPreview.visible = true;
+  }
+
+  /** Walkable floor under the cursor, including a shaft mouth and tunnel floors. */
+  paintCell(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
+    const hit = this.raycast(clientX, clientY);
+    if (!hit) return null;
+    const x = Math.floor(hit.point.x);
+    const z = Math.floor(hit.point.z);
+    if (x < 0 || z < 0 || x >= WORLD_W || z >= WORLD_D) return null;
+    const prefer = Math.min(SURFACE_Y, Math.max(1, Math.floor(hit.point.y + 0.08)));
+    const candidates = [prefer, prefer + 1, prefer - 1, SURFACE_Y];
+    for (const y of candidates) {
+      if (y < 1 || y > SURFACE_Y) continue;
+      if (this.isSolid(x, y, z)) continue;
+      if (y < SURFACE_Y && !this.hasFloor(x, y, z)) continue;
+      if (this.clipPlanes.length > 0) {
+        const point = new Vector3(x + 0.5, y + 0.2, z + 0.5);
+        if (this.plane.distanceToPoint(point) < -0.02) continue;
+      }
+      return { x, y, z };
+    }
+    return null;
+  }
+
+  /** Soften the 32×32 scent grid so a one-cell trail reads as a band, not cell scallops. */
+  private blurPheromoneTexture(): void {
+    const src = this.pheroTexData;
+    const dst = this.pheroBlurData;
+    for (let z = 0; z < WORLD_D; z++) {
+      for (let x = 0; x < WORLD_W; x++) {
+        let ant = 0;
+        let painted = 0;
+        let weight = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            const nz = z + dz;
+            if (nx < 0 || nz < 0 || nx >= WORLD_W || nz >= WORLD_D) continue;
+            const w = dx === 0 && dz === 0 ? 6 : dx === 0 || dz === 0 ? 2 : 1;
+            const o = (nx + nz * WORLD_W) * 4;
+            ant += src[o] * w;
+            painted += src[o + 1] * w;
+            weight += w;
+          }
+        }
+        const o = (x + z * WORLD_W) * 4;
+        const antN = ant / weight / 255;
+        const paintN = painted / weight / 255;
+        const total = antN + paintN;
+        const mixPaint = total <= 0.001 ? 0 : paintN / total;
+        const hueMix = mixPaint < 0.18 ? 0 : mixPaint > 0.62 ? 1 : (mixPaint - 0.18) / 0.44;
+        const glow = Math.min(0.78, total * (this.smell ? 1.2 : 0.95));
+        const floor = this.smell ? 0.04 : 0.015;
+        const alpha = total < floor ? 0 : Math.min(1, (total - floor) / 0.16) * (this.smell ? 0.8 : 0.64);
+        dst[o] = Math.round((0.28 + (1.0 - 0.28) * hueMix) * glow * 255);
+        dst[o + 1] = Math.round((0.95 + (0.52 - 0.95) * hueMix) * glow * 255);
+        dst[o + 2] = Math.round((0.32 + (0.08 - 0.32) * hueMix) * glow * 255);
+        dst[o + 3] = Math.round(alpha * 255);
+      }
+    }
+  }
+
   private writePheromone(): void {
-    const threshold = this.smell ? 1.1 : 2.0;
-    const boost = this.smell ? 1.28 : 1;
+    const threshold = this.smell ? 0.45 : 1.0;
+    const boost = this.smell ? 1.12 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
+    this.pheroTexData.fill(0);
+    const field = new Map<number, { value: number; painted: number }>();
+    for (let i = 0; i < count; i++) {
+      const value = this.pheroValue[i];
+      if (value < threshold) continue;
+      const painted = i < this.pheroPainted.length ? this.pheroPainted[i] : 0;
+      field.set(this.pheroIndex[i], { value, painted });
+      const index = this.pheroIndex[i];
+      const x = index % WORLD_W;
+      const y = Math.floor(index / WORLD_W) % WORLD_H;
+      const z = Math.floor(index / (WORLD_W * WORLD_H));
+      if (y !== SURFACE_Y) continue;
+      const ant = Math.max(0, value - painted);
+      const o = (x + z * WORLD_W) * 4;
+      this.pheroTexData[o] = Math.min(255, Math.round((ant / PHERO_CAP) * 255));
+      this.pheroTexData[o + 1] = Math.min(255, Math.round((painted / PHERO_CAP) * 255));
+      this.pheroTexData[o + 3] = 255;
+    }
+    this.blurPheromoneTexture();
+    this.pheroTex.needsUpdate = true;
     const push = (
       px: number,
       py: number,
@@ -1525,31 +1700,60 @@ export class WorldView {
       n += 1;
       return true;
     };
-    for (let i = 0; i < count && n < PHERO_MAX; i++) {
-      const value = this.pheroValue[i];
-      if (value < threshold) continue;
-      const index = this.pheroIndex[i];
-      const x = index % WORLD_W;
-      const y = Math.floor(index / WORLD_W) % WORLD_H;
-      const z = index / (WORLD_W * WORLD_H);
-      const cx = x + 0.5;
-      const cz = Math.floor(z) + 0.5;
-      const fade = Math.min(1, value / 48) ** 0.55;
-      const width = (0.92 + 0.78 * fade) * boost;
-      const r = Math.min(0.42, (0.18 + 0.2 * fade) * boost);
-      const g = Math.min(0.46, (0.28 + 0.16 * fade) * boost);
-      const b = Math.min(0.12, 0.05 * fade);
-      const onFloor = this.hasFloor(x, y, Math.floor(z));
+    const shade = (value: number, painted: number): { r: number; g: number; b: number; width: number } => {
+      const fade = Math.min(1, value / 56) ** 0.62;
+      const mix = Math.min(1, painted / Math.max(0.001, value));
+      const paintHue = mix > 0.35;
+      const r = Math.min(0.7, (paintHue ? 0.62 : 0.16) * fade * boost);
+      const g = Math.min(0.62, (paintHue ? 0.28 : 0.58) * fade * boost);
+      const b = Math.min(0.16, (paintHue ? 0.05 : 0.12) * fade);
+      const width = (1.35 + 0.45 * fade) * boost;
+      return { r, g, b, width };
+    };
+    const drawFloor = (
+      x: number,
+      y: number,
+      z: number,
+      px: number,
+      pz: number,
+      value: number,
+      painted: number,
+      scale: number,
+    ): boolean => {
+      const tone = shade(value, painted);
+      const onFloor = this.hasFloor(x, y, z) || y === SURFACE_Y;
       if (onFloor) {
-        if (!push(cx, y + 0.34, cz, -Math.PI / 2, 0, width, width, r, g, b)) break;
+        if (!push(px, y + (this.smell ? 0.18 : 0.32), pz, -Math.PI / 2, 0, tone.width * scale, tone.width * scale, tone.r, tone.g, tone.b)) {
+          return false;
+        }
       }
       if (y < SURFACE_Y) {
-        const height = 0.55 + 0.7 * fade;
-        const mid = y + 0.5;
-        const ur = Math.min(0.4, r * 1.15);
-        const ug = Math.min(0.44, g * 1.1);
-        if (!push(cx, mid, cz, 0, 0, width * 0.8, height, ur, ug, b)) break;
-        if (!push(cx, mid, cz, 0, Math.PI / 2, width * 0.8, height, ur, ug, b)) break;
+        const height = 0.62 + 0.55 * Math.min(1, value / 56);
+        if (!push(px, y + 0.5, pz, 0, 0, tone.width * 0.72 * scale, height, tone.r, tone.g, tone.b)) return false;
+        if (!push(px, y + 0.5, pz, 0, Math.PI / 2, tone.width * 0.72 * scale, height, tone.r, tone.g, tone.b)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    for (const [index, cell] of field) {
+      const x = index % WORLD_W;
+      const y = Math.floor(index / WORLD_W) % WORLD_H;
+      const z = Math.floor(index / (WORLD_W * WORLD_H));
+      // Surface scent is the filtered band. Underground still uses soft round marks.
+      if (y === SURFACE_Y) continue;
+      if (!drawFloor(x, y, z, x + 0.5, z + 0.5, cell.value, cell.painted, 1)) break;
+      const east = field.get(index + 1);
+      if (east && x + 1 < WORLD_W && y < SURFACE_Y) {
+        const value = (cell.value + east.value) * 0.5;
+        const painted = (cell.painted + east.painted) * 0.5;
+        if (!drawFloor(x, y, z, x + 1, z + 0.5, value, painted, 0.92)) break;
+      }
+      const south = field.get(index + WORLD_W * WORLD_H);
+      if (south && z + 1 < WORLD_D && y < SURFACE_Y) {
+        const value = (cell.value + south.value) * 0.5;
+        const painted = (cell.painted + south.painted) * 0.5;
+        if (!drawFloor(x, y, z, x + 0.5, z + 1, value, painted, 0.92)) break;
       }
     }
     this.pheroMesh.count = n;

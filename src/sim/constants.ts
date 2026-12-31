@@ -22,8 +22,26 @@ export const PHERO_EVAP = 0.0045;
 /** Weight multiplier is `1 + pheromone * PHERO_FOLLOW`. */
 export const PHERO_FOLLOW = 0.28;
 export const FOOD_SENSE = 5.5;
+/** Unladen wanderers turn back past this nest distance unless scent leads them on. */
+export const FORAGE_LEASH = 16;
 /** Laden ants drop food when the nest distance field is at most this. */
 export const HOME_DELIVER_DIST = 2;
+
+/**
+ * Paint tank. 120 / 4 = 30 cells. A 4-connected stroke from the nest to the
+ * far food is about 28 cells, so one trail empties the tank and a second
+ * trail has to wait. Refill is 6/s plus 0.05 per emerged worker: a full
+ * colony fills the tank in about 14s. That is long enough that you cannot
+ * keep two trails wet, and short enough to refresh a stroke the colony has
+ * started to follow. Amount 72 is about twice an ant deposit (34) so a
+ * one-shot stroke stays attractive long enough for workers to walk it, then
+ * fades on the same evaporation clock if nobody reinforces it.
+ */
+export const PAINT_SUPPLY_MAX = 120;
+export const PAINT_COST = 4;
+export const PAINT_AMOUNT = 72;
+export const PAINT_REFILL_BASE = 6;
+export const PAINT_REFILL_PER_WORKER = 0.05;
 
 export const SAVE_KEY = 'antidle_v1';
 export const SAVE_VERSION = 1;
@@ -48,5 +66,17 @@ export function foodCell(
 ): { x: number; y: number; z: number } {
   const x = Math.min(w - 2, Math.max(1, Math.round(w * 0.72)));
   const z = Math.min(d - 2, Math.max(1, Math.round(d * 0.62)));
+  return { x, y: surfaceY, z };
+}
+
+/** Far marker, opposite the near food, so a random walk rarely reaches it first. */
+export function farFoodCell(
+  w: number,
+  d: number,
+  surfaceY: number,
+): { x: number; y: number; z: number } {
+  const near = foodCell(w, d, surfaceY);
+  const x = near.x > w / 2 ? 2 : Math.max(1, w - 3);
+  const z = near.z > d / 2 ? 2 : Math.max(1, d - 3);
   return { x, y: surfaceY, z };
 }

@@ -18,6 +18,7 @@ import {
   type DiggerPose,
   type VoxelWorld,
 } from './sim/digger';
+import { paintLine } from './sim/paintPath';
 import { chooseQueenCell } from './sim/queenTarget';
 import type { OutMsg } from './sim/protocol';
 import type { StringKey } from './i18n';
@@ -52,6 +53,10 @@ hud.innerHTML = `
       <div class="stat"><span id="time-label"></span><strong id="time">0:00</strong></div>
     </div>
     <p class="status" id="status"></p>
+    <div class="paint-meter hidden" id="paint-meter">
+      <span id="paint-label"></span>
+      <div class="paint-row"><strong id="paint-supply">120</strong><div class="paint-bar"><i id="paint-fill"></i></div></div>
+    </div>
   </header>
   <section class="panel hidden" id="card">
     <p class="kicker" id="card-kicker"></p>
@@ -60,10 +65,18 @@ hud.innerHTML = `
     <span class="smell" id="card-smell"></span>
     <p class="task" id="card-detach"></p>
   </section>
+  <aside id="guide">
+    <p class="kicker" id="guide-title"></p>
+    <p id="guide-1"></p>
+    <p id="guide-2"></p>
+    <p id="guide-3"></p>
+    <p id="guide-4"></p>
+  </aside>
   <div class="bottom">
     <div class="panel tools">
       <button type="button" id="tool-dig"></button>
       <button type="button" id="tool-queen"></button>
+      <button type="button" id="tool-paint"></button>
       <button type="button" id="view-mode"></button>
       <button type="button" id="speed-1">1×</button>
       <button type="button" id="speed-4">4×</button>
@@ -75,12 +88,6 @@ hud.innerHTML = `
     <p class="hint" id="hint"></p>
   </div>
   <div id="crosshair"></div>
-  <aside id="guide">
-    <p class="kicker" id="guide-title"></p>
-    <p id="guide-1"></p>
-    <p id="guide-2"></p>
-    <p id="guide-3"></p>
-  </aside>
   <div id="fps">— fps</div>
   <div id="hover-note"></div>
   <div id="toast"></div>
@@ -104,6 +111,11 @@ const el = {
   cardDetach: must<HTMLElement>('#card-detach'),
   dig: must<HTMLButtonElement>('#tool-dig'),
   queen: must<HTMLButtonElement>('#tool-queen'),
+  paint: must<HTMLButtonElement>('#tool-paint'),
+  paintMeter: must<HTMLElement>('#paint-meter'),
+  paintLabel: must<HTMLElement>('#paint-label'),
+  paintSupply: must<HTMLElement>('#paint-supply'),
+  paintFill: must<HTMLElement>('#paint-fill'),
   view: must<HTMLButtonElement>('#view-mode'),
   speed1: must<HTMLButtonElement>('#speed-1'),
   speed4: must<HTMLButtonElement>('#speed-4'),
@@ -121,13 +133,14 @@ const el = {
   guide1: must<HTMLElement>('#guide-1'),
   guide2: must<HTMLElement>('#guide-2'),
   guide3: must<HTMLElement>('#guide-3'),
+  guide4: must<HTMLElement>('#guide-4'),
 };
 
 const world = new WorldView(canvas);
 const worker = new Worker(new URL('./worker/sim.worker.ts', import.meta.url), { type: 'module' });
 
 let lang: Lang = loadLang();
-let mode: 'dig' | 'queen' = 'dig';
+let mode: 'dig' | 'queen' | 'paint' = 'dig';
 let viewMode: 'digger' | 'orbit' = 'digger';
 let firstPerson = false;
 let pose: DiggerPose | null = null;
@@ -150,6 +163,14 @@ let lastBedrock = '';
 let dugOnce = false;
 let pointerWasLocked = false;
 let playClimb = false;
+let paintHeld = false;
+let paintStrokeId = 0;
+let paintedOnce = false;
+let paintSupply = 120;
+let paintMax = 120;
+let farFoodCollected = 0;
+let lastPaint: { x: number; y: number; z: number } | null = null;
+let paintEmptyTold = false;
 let frames = 0;
 let fpsMark = performance.now();
 let lastStep = performance.now();
@@ -235,6 +256,11 @@ function renderChrome(): void {
   el.status.textContent = queen ? t('statusLive') : t('statusIdle');
   el.dig.textContent = t('dig');
   el.queen.textContent = t('queen');
+  el.paint.textContent = t('paint');
+  el.paintLabel.textContent = t('paintSupply');
+  el.paintSupply.textContent = String(Math.floor(paintSupply));
+  el.paintFill.style.width = `${Math.max(0, Math.min(100, (paintSupply / Math.max(1, paintMax)) * 100))}%`;
+  el.paintMeter.classList.toggle('hidden', queen === null);
   el.view.textContent = viewMode === 'digger' ? t('overview') : t('digger');
   el.clip.textContent = t('section');
   el.axis.textContent = axis.toUpperCase();
@@ -245,23 +271,37 @@ function renderChrome(): void {
   el.cardDetach.textContent = t('detach');
   el.dig.classList.toggle('active', mode === 'dig');
   el.queen.classList.toggle('active', mode === 'queen');
+  el.paint.classList.toggle('active', mode === 'paint');
   el.speed1.classList.toggle('active', speed === 1);
   el.speed4.classList.toggle('active', speed === 4);
   el.clip.classList.toggle('active', clip);
   el.hint.textContent = t(
-    following ? 'hintFollow' : viewMode === 'orbit' ? 'hintOrbit' : mode === 'queen' ? 'hintQueen' : 'hintDigger',
+    following
+      ? 'hintFollow'
+      : mode === 'paint'
+        ? 'hintPaint'
+        : viewMode === 'orbit'
+          ? 'hintOrbit'
+          : mode === 'queen'
+            ? 'hintQueen'
+            : 'hintDigger',
   );
   el.guideTitle.textContent = t('guideTitle');
   el.guide1.textContent = t('guide1');
   el.guide2.textContent = t('guide2');
   el.guide3.textContent = t('guide3');
+  el.guide4.textContent = t('guide4');
   el.guide1.classList.toggle('done', dugOnce);
   el.guide2.classList.toggle('done', queen !== null);
   el.guide3.classList.toggle('done', viewMode === 'orbit' && queen !== null);
-  el.guide.classList.toggle('hidden', queen !== null && viewMode === 'orbit');
+  el.guide4.classList.toggle('done', paintedOnce);
+  const colonyRunning = queen !== null;
+  el.guide4.classList.toggle('hidden', !colonyRunning);
+  el.guide.classList.toggle('hidden', colonyRunning && paintedOnce);
   document.body.classList.toggle('mode-digger', viewMode === 'digger' && !following);
-  document.body.classList.toggle('mode-orbit', viewMode === 'orbit' && !following);
+  document.body.classList.toggle('mode-orbit', viewMode === 'orbit' && !following && mode !== 'paint');
   document.body.classList.toggle('mode-queen', mode === 'queen' && viewMode === 'digger' && !following);
+  document.body.classList.toggle('mode-paint', mode === 'paint' && viewMode === 'orbit' && !following);
   document.body.classList.toggle('following', following);
   el.card.classList.toggle('hidden', !following);
   world.setClip(clip, axis, Number(el.clipRange.value));
@@ -333,21 +373,58 @@ function setView(next: 'digger' | 'orbit'): void {
     world.leaveDigger(pose);
   } else {
     detach();
+    if (mode === 'paint') mode = 'dig';
+    paintHeld = false;
+    world.setPaintPreview(null);
     world.hideHover();
     showQueenHover(null);
   }
   renderChrome();
 }
 
-function setMode(next: 'dig' | 'queen'): void {
+function setMode(next: 'dig' | 'queen' | 'paint'): void {
+  if (next === 'paint' && !queen) return;
   mode = next;
+  paintHeld = false;
+  lastPaint = null;
   showQueenHover(null);
+  world.setPaintPreview(null);
   if (following) detach();
+  if (next === 'paint' && viewMode !== 'orbit') {
+    setView('orbit');
+    return;
+  }
   if (next === 'queen' && viewMode === 'orbit') {
     setView('digger');
     return;
   }
+  if (next !== 'paint' && viewMode === 'orbit') world.setPaintPreview(null);
   renderChrome();
+}
+
+function paintAt(clientX: number, clientY: number): void {
+  if (mode !== 'paint' || !queen || following) return;
+  const cell = world.paintCell(clientX, clientY);
+  world.setPaintPreview(cell);
+  if (!cell || !paintHeld) return;
+  if (paintSupply < 4) {
+    if (!paintEmptyTold) {
+      paintEmptyTold = true;
+      toast(t('paintEmpty'));
+    }
+    return;
+  }
+  paintEmptyTold = false;
+  const cells =
+    lastPaint && lastPaint.y === cell.y
+      ? paintLine(lastPaint.x, lastPaint.z, cell.x, cell.z, cell.y)
+      : [[cell.x, cell.y, cell.z] as [number, number, number]];
+  lastPaint = cell;
+  worker.postMessage({ type: 'paint', cells, stroke: paintStrokeId });
+  if (!paintedOnce) {
+    paintedOnce = true;
+    renderChrome();
+  }
 }
 
 function placeFromAim(): void {
@@ -389,6 +466,7 @@ el.lang.addEventListener('click', () => {
 });
 el.dig.addEventListener('click', () => setMode('dig'));
 el.queen.addEventListener('click', () => setMode('queen'));
+el.paint.addEventListener('click', () => setMode(mode === 'paint' ? 'dig' : 'paint'));
 el.view.addEventListener('click', () => setView(viewMode === 'digger' ? 'orbit' : 'digger'));
 el.speed1.addEventListener('click', () => setSpeed(1));
 el.speed4.addEventListener('click', () => setSpeed(4));
@@ -417,8 +495,10 @@ el.reset.addEventListener('click', () => {
   window.clearTimeout(saveTimer);
   clearSave();
   seed = freshSeed();
-  queen = null;
-  solid = null;
+    queen = null;
+    paintedOnce = false;
+    paintSupply = 120;
+    solid = null;
   pose = null;
   firstPerson = false;
   digHeld = false;
@@ -469,9 +549,12 @@ window.addEventListener('keydown', (event) => {
     held.add(event.code);
     return;
   }
-  if (event.key === 'Escape') detach();
-  else if (event.key === '1') setMode('dig');
+  if (event.key === 'Escape') {
+    if (mode === 'paint') setMode('dig');
+    else detach();
+  } else if (event.key === '1') setMode('dig');
   else if (event.key === '2') setMode('queen');
+  else if ((event.key === 'p' || event.key === 'P') && !event.repeat) setMode(mode === 'paint' ? 'dig' : 'paint');
   else if (event.key === 'c' || event.key === 'C') {
     clip = !clip;
     renderChrome();
@@ -519,6 +602,14 @@ canvas.addEventListener('contextmenu', (event) => event.preventDefault());
 
 canvas.addEventListener('pointerdown', (event) => {
   if (viewMode !== 'orbit' || event.button !== 0 || following) return;
+  if (mode === 'paint') {
+    paintHeld = true;
+    lastPaint = null;
+    paintStrokeId += 1;
+    canvas.setPointerCapture(event.pointerId);
+    paintAt(event.clientX, event.clientY);
+    return;
+  }
   const antId = world.pickAnt(event.clientX, event.clientY);
   if (antId === null || !queen) return;
   following = true;
@@ -528,6 +619,16 @@ canvas.addEventListener('pointerdown', (event) => {
   world.hideHover();
   world.setAimBlock(null, 0, 0, 0, false);
   renderChrome();
+});
+
+canvas.addEventListener('pointermove', (event) => {
+  if (mode !== 'paint' || viewMode !== 'orbit' || following) return;
+  paintAt(event.clientX, event.clientY);
+});
+
+canvas.addEventListener('pointerup', () => {
+  paintHeld = false;
+  lastPaint = null;
 });
 
 window.addEventListener('resize', () => world.resize());
@@ -577,13 +678,19 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     showQueenHover(null);
     el.ants.textContent = '50';
     mode = 'dig';
+    paintedOnce = false;
     toast(t('queenPlaced'));
     renderChrome();
     scheduleSave();
     return;
   }
   if (msg.type === 'snapshot') {
-    world.setSnapshot(msg.ants, msg.pheroIndex, msg.pheroValue, performance.now());
+    world.setSnapshot(msg.ants, msg.pheroIndex, msg.pheroValue, performance.now(), msg.pheroPainted);
+    paintSupply = msg.paintSupply;
+    paintMax = msg.paintMax;
+    farFoodCollected = msg.farFoodCollected;
+    el.paintSupply.textContent = String(Math.floor(paintSupply));
+    el.paintFill.style.width = `${Math.max(0, Math.min(100, (paintSupply / Math.max(1, paintMax)) * 100))}%`;
     el.food.textContent = String(msg.foodCollected);
     el.ants.textContent = String(msg.ants.length / ANT_STRIDE);
     el.time.textContent = clock(msg.simSeconds);
@@ -715,10 +822,32 @@ const playtest = {
   setView,
   setMode,
   setSpeed,
+  paintSupply: () => paintSupply,
+  farFood: () => farFoodCollected,
+  paintStroke: (cells: Array<[number, number, number]>) => {
+    paintStrokeId += 1;
+    worker.postMessage({ type: 'paint', cells, stroke: paintStrokeId });
+    paintedOnce = true;
+    renderChrome();
+  },
+  paintCellAt: (clientX: number, clientY: number) => world.paintCell(clientX, clientY),
+  previewPaint: (clientX: number, clientY: number) => {
+    const cell = world.paintCell(clientX, clientY);
+    world.setPaintPreview(cell);
+    return cell;
+  },
+  hidePaintPreview: () => world.setPaintPreview(null),
   digCell: (x: number, y: number, z: number) => {
     worker.postMessage({ type: 'dig', x: x + 0.5, y: y + 0.5, z: z + 0.5, radius: DIG_BLOCK_RADIUS });
   },
   placeQueen: () => placeFromAim(),
+  placeQueenAt: (x: number, y: number, z: number) => {
+    worker.postMessage({ type: 'placeQueen', x, y, z });
+  },
+  foods: () => ({
+    near: { x: Math.min(WORLD_W - 2, Math.max(1, Math.round(WORLD_W * 0.72))), z: Math.min(WORLD_D - 2, Math.max(1, Math.round(WORLD_D * 0.62))) },
+    far: { x: 2, z: 2 },
+  }),
   holdClimb: (on: boolean) => {
     playClimb = on;
   },
@@ -735,6 +864,7 @@ const playtest = {
     if (pose && voxels) pose = returnToSurface(pose, voxels, SURFACE_Y);
   },
   food: () => Number(el.food.textContent ?? '0'),
+  project: (x: number, y: number, z: number) => world.project(x, y, z),
   ants: () => Number(el.ants.textContent ?? '0'),
   fps: () => el.fps.textContent ?? '',
   queen: () => queen,
@@ -746,6 +876,16 @@ const playtest = {
   },
   followCarrier: () => {
     const antId = world.carryingAntId() ?? world.surfaceAntId() ?? world.firstAntId();
+    if (antId === null || !queen) return null;
+    following = true;
+    world.follow(antId);
+    world.setSmell(true);
+    world.hideHover();
+    renderChrome();
+    return antId;
+  },
+  followNear: (x: number, z: number) => {
+    const antId = world.antNear(x, z);
     if (antId === null || !queen) return null;
     following = true;
     world.follow(antId);

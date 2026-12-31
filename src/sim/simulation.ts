@@ -2,19 +2,27 @@ import {
   ANT_STRIDE,
   ANT_CELLS_PER_SEC,
   FOOD_SENSE,
+  FORAGE_LEASH,
   HOME_DELIVER_DIST,
+  PAINT_AMOUNT,
+  PAINT_COST,
+  PAINT_REFILL_BASE,
+  PAINT_REFILL_PER_WORKER,
+  PAINT_SUPPLY_MAX,
   PHERO_CAP,
   PHERO_DEPOSIT,
   PHERO_DIFFUSION,
   PHERO_EVAP,
   PHERO_FOLLOW,
   Reason,
+  SIM_DT,
   SIM_HZ,
   SURFACE_Y,
   WORKER_COUNT,
   WORLD_D,
   WORLD_H,
   WORLD_W,
+  farFoodCell,
   foodCell,
   type ReasonCode,
 } from './constants';
@@ -52,6 +60,7 @@ export interface AntState {
   z: number;
   yaw: number;
   carrying: boolean;
+  carryingFar: boolean;
   reason: ReasonCode;
   /** Sim tick when this worker becomes visible and starts walking. */
   emergeAt: number;
@@ -83,11 +92,17 @@ export class Simulation {
   readonly seed: number;
   readonly solid: Uint8Array;
   readonly food: { x: number; y: number; z: number };
+  readonly farFood: { x: number; y: number; z: number };
 
   ants: AntState[] = [];
   queen: { x: number; y: number; z: number } | null = null;
   foodCollected = 0;
+  farFoodCollected = 0;
+  paintSupply = PAINT_SUPPLY_MAX;
   tickCount = 0;
+  private paintStrokeId = 0;
+  private paintStrokeCells = new Set<number>();
+  private nextPaintStroke = 1;
 
   private readonly rng: () => number;
   private readonly walk: Uint8Array;
@@ -95,6 +110,8 @@ export class Simulation {
   private readonly crowd: Uint8Array;
   private phero: Float32Array;
   private pheroNext: Float32Array;
+  private painted: Float32Array;
+  private paintedNext: Float32Array;
 
   constructor(options: SimulationOptions) {
     this.seed = options.seed >>> 0;
@@ -112,7 +129,10 @@ export class Simulation {
     this.crowd = new Uint8Array(n);
     this.phero = new Float32Array(n);
     this.pheroNext = new Float32Array(n);
+    this.painted = new Float32Array(n);
+    this.paintedNext = new Float32Array(n);
     this.food = foodCell(this.w, this.d, this.surfaceY);
+    this.farFood = farFoodCell(this.w, this.d, this.surfaceY);
     this.rng = makeRng(this.seed === 0 ? 1 : this.seed);
     this.fillSoil();
     this.rebuildWalk();
@@ -148,6 +168,11 @@ export class Simulation {
   pheromoneAt(x: number, y: number, z: number): number {
     if (!this.inBounds(x, y, z)) return 0;
     return this.phero[this.index(x, y, z)];
+  }
+
+  paintedAt(x: number, y: number, z: number): number {
+    if (!this.inBounds(x, y, z)) return 0;
+    return this.painted[this.index(x, y, z)];
   }
 
   pheromoneSum(): number {
@@ -247,7 +272,55 @@ export class Simulation {
       this.syncPosition(ant);
     }
     this.separateAnts();
+    this.paintSupply = PAINT_SUPPLY_MAX;
     return { ok: true };
+  }
+
+  /**
+   * Lay recruitment scent on a walkable floor cell. Spends paint supply.
+   * Returns false when the cell cannot hold scent or the tank is empty.
+   */
+  paint(x: number, y: number, z: number): boolean {
+    if (!this.queen) return false;
+    if (!this.isWalkable(x, y, z)) return false;
+    // Surface cells stay paintable over a shaft mouth, which has no floor.
+    if (y < this.surfaceY && !this.hasFloor(x, y, z)) return false;
+    if (this.paintSupply < PAINT_COST) return false;
+    this.paintSupply -= PAINT_COST;
+    this.deposit(x, y, z, PAINT_AMOUNT);
+    const i = this.index(x, y, z);
+    this.painted[i] = Math.min(PHERO_CAP, this.painted[i] + PAINT_AMOUNT);
+    return true;
+  }
+
+  /**
+   * Charge each cell at most once per stroke id. A later stroke may paint
+   * the same cells again. Omitting the id starts a new stroke.
+   */
+  paintStroke(
+    cells: ArrayLike<readonly [number, number, number]> | Array<[number, number, number]>,
+    strokeId?: number,
+  ): number {
+    const id = strokeId ?? this.nextPaintStroke++;
+    if (id !== this.paintStrokeId) {
+      this.paintStrokeId = id;
+      this.paintStrokeCells.clear();
+    }
+    let painted = 0;
+    for (let k = 0; k < cells.length; k++) {
+      const cell = cells[k];
+      const x = cell[0];
+      const y = cell[1];
+      const z = cell[2];
+      if (!this.inBounds(x, y, z)) continue;
+      const i = this.index(x, y, z);
+      if (this.paintStrokeCells.has(i)) continue;
+      if (this.paint(x, y, z)) {
+        this.paintStrokeCells.add(i);
+        painted++;
+      }
+    }
+    return painted;
   }
 
   tick(): void {
@@ -269,11 +342,17 @@ export class Simulation {
       this.syncPosition(ant);
     }
     this.separateAnts();
+    this.refillPaint();
     diffuse(this.phero, this.pheroNext, this.w, this.h, this.d, PHERO_DIFFUSION, this.walk);
     evaporate(this.pheroNext, PHERO_EVAP);
     const swap = this.phero;
     this.phero = this.pheroNext;
     this.pheroNext = swap;
+    diffuse(this.painted, this.paintedNext, this.w, this.h, this.d, PHERO_DIFFUSION, this.walk);
+    evaporate(this.paintedNext, PHERO_EVAP);
+    const paintedSwap = this.painted;
+    this.painted = this.paintedNext;
+    this.paintedNext = paintedSwap;
   }
 
   /** Packed ant rows: id, x, y, z, yaw, carrying, reason, pad. */
@@ -294,14 +373,19 @@ export class Simulation {
     return out;
   }
 
-  packPheromone(threshold: number, cap = 8000): { index: Uint32Array; value: Float32Array } {
+  packPheromone(
+    threshold: number,
+    cap = 8000,
+  ): { index: Uint32Array; value: Float32Array; painted: Float32Array } {
     const indices: number[] = [];
     const values: number[] = [];
+    const painted: number[] = [];
     const field = this.phero;
     for (let i = 0; i < field.length; i++) {
       if (field[i] >= threshold) {
         indices.push(i);
         values.push(field[i]);
+        painted.push(this.painted[i]);
       }
     }
     if (indices.length > cap) {
@@ -310,13 +394,19 @@ export class Simulation {
       order.length = cap;
       const index = new Uint32Array(cap);
       const value = new Float32Array(cap);
+      const paint = new Float32Array(cap);
       for (let k = 0; k < cap; k++) {
         index[k] = indices[order[k]];
         value[k] = values[order[k]];
+        paint[k] = painted[order[k]];
       }
-      return { index, value };
+      return { index, value, painted: paint };
     }
-    return { index: Uint32Array.from(indices), value: Float32Array.from(values) };
+    return {
+      index: Uint32Array.from(indices),
+      value: Float32Array.from(values),
+      painted: Float32Array.from(painted),
+    };
   }
 
   private fillSoil(): void {
@@ -402,9 +492,43 @@ export class Simulation {
       z: z + 0.5,
       yaw: (id * 2.399963) % (Math.PI * 2),
       carrying: false,
+      carryingFar: false,
       reason: Reason.Wander,
       emergeAt: 0,
     };
+  }
+
+  private refillPaint(): void {
+    if (!this.queen) return;
+    let emerged = 0;
+    for (const ant of this.ants) {
+      if (this.tickCount >= ant.emergeAt) emerged++;
+    }
+    const perSec = PAINT_REFILL_BASE + emerged * PAINT_REFILL_PER_WORKER;
+    this.paintSupply = Math.min(PAINT_SUPPLY_MAX, this.paintSupply + perSec * SIM_DT);
+  }
+
+  private foodAt(x: number, y: number, z: number): { far: boolean } | null {
+    if (x === this.food.x && y === this.food.y && z === this.food.z) return { far: false };
+    if (x === this.farFood.x && y === this.farFood.y && z === this.farFood.z) return { far: true };
+    return null;
+  }
+
+  private nearestFood(
+    x: number,
+    y: number,
+    z: number,
+  ): { x: number; y: number; z: number; dist2: number } {
+    const near2 =
+      (x - this.food.x) * (x - this.food.x) +
+      (y - this.food.y) * (y - this.food.y) +
+      (z - this.food.z) * (z - this.food.z);
+    const far2 =
+      (x - this.farFood.x) * (x - this.farFood.x) +
+      (y - this.farFood.y) * (y - this.farFood.y) +
+      (z - this.farFood.z) * (z - this.farFood.z);
+    if (far2 < near2) return { ...this.farFood, dist2: far2 };
+    return { ...this.food, dist2: near2 };
   }
 
   /** Nearby floor cells so the colony does not spawn as one stacked point. */
@@ -517,10 +641,16 @@ export class Simulation {
       if (dist >= 0 && dist <= HOME_DELIVER_DIST) {
         ant.carrying = false;
         this.foodCollected += 1;
+        if (ant.carryingFar) this.farFoodCollected += 1;
+        ant.carryingFar = false;
       }
-    } else if (ant.cx === this.food.x && ant.cy === this.food.y && ant.cz === this.food.z) {
-      ant.carrying = true;
-      this.deposit(ant.cx, ant.cy, ant.cz, this.trailAmount(ant.cx, ant.cy, ant.cz) * 1.6);
+    } else {
+      const pickup = this.foodAt(ant.cx, ant.cy, ant.cz);
+      if (pickup) {
+        ant.carrying = true;
+        ant.carryingFar = pickup.far;
+        this.deposit(ant.cx, ant.cy, ant.cz, this.trailAmount(ant.cx, ant.cy, ant.cz) * 1.6);
+      }
     }
     this.chooseNext(ant);
   }
@@ -542,15 +672,13 @@ export class Simulation {
       dz: number;
       w: number;
     }> = [];
-    const fx = this.food.x;
-    const fy = this.food.y;
-    const fz = this.food.z;
     const senseR2 = FOOD_SENSE * FOOD_SENSE;
     const hereP = this.pheromoneAt(ant.cx, ant.cy, ant.cz);
-    const hereFood =
-      (ant.cx - fx) * (ant.cx - fx) +
-      (ant.cy - fy) * (ant.cy - fy) +
-      (ant.cz - fz) * (ant.cz - fz);
+    const nearest = this.nearestFood(ant.cx, ant.cy, ant.cz);
+    const fx = nearest.x;
+    const fy = nearest.y;
+    const fz = nearest.z;
+    const hereFood = nearest.dist2;
 
     for (const [dx, dy, dz] of DIRS) {
       const x = ant.cx + dx;
@@ -583,6 +711,17 @@ export class Simulation {
         w *= 1 + p * PHERO_FOLLOW;
         const dist2 = (x - fx) * (x - fx) + (y - fy) * (y - fy) + (z - fz) * (z - fz);
         if (dist2 <= senseR2) w *= 1 + (senseR2 - dist2) * 1.6;
+        const d0 = this.homeDist(ant.cx, ant.cy, ant.cz);
+        const d1 = this.homeDist(x, y, z);
+        // A recruitment trail leads away from the nest. Faint diffused scent is
+        // not a trail, so wanderers still turn back and the far food stays rare.
+        const onTrail = hereP >= 3.2;
+        if (onTrail && d0 >= 0 && d1 >= 0) {
+          if (d1 > d0) w *= 2.4;
+          else if (d1 < d0) w *= 0.42;
+        } else if (!onTrail && d0 >= FORAGE_LEASH && d1 > d0) {
+          w *= 0.08;
+        }
         if (hereP < 0.55) {
           if (dy > 0) w *= 1.85;
           else if (dy < 0) w *= 0.62;

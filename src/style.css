@@ -113,6 +113,45 @@ h1 {
   margin-top: 12px;
 }
 
+.paint-meter {
+  margin-top: 10px;
+}
+
+.paint-meter.hidden { display: none; }
+
+.paint-meter span {
+  color: #cbbba6;
+  font-size: 12px;
+}
+
+.paint-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.paint-row strong {
+  min-width: 2.4em;
+  font-variant-numeric: tabular-nums;
+  color: #ffd089;
+}
+
+.paint-bar {
+  flex: 1;
+  height: 8px;
+  border-radius: 999px;
+  background: rgba(255, 248, 236, 0.1);
+  overflow: hidden;
+}
+
+.paint-bar i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  background: #e0a24a;
+}
+
 .stat {
   background: rgba(255, 248, 236, 0.06);
   border-radius: 10px;
@@ -290,10 +329,10 @@ input[type="range"] {
 #loading.hidden { display: none; }
 
 #guide {
-  position: absolute;
-  left: 16px;
-  bottom: 118px;
-  width: min(280px, calc(100% - 32px));
+  align-self: flex-start;
+  width: min(280px, calc(100% - 8px));
+  margin-top: auto;
+  margin-bottom: 8px;
   padding: 12px 14px;
   background: rgba(24, 16, 12, 0.78);
   border: 1px solid rgba(232, 196, 122, 0.35);
@@ -301,7 +340,7 @@ input[type="range"] {
   pointer-events: none;
 }
 
-#guide.hidden { display: none; }
+#guide.hidden, #guide p.hidden { display: none; }
 
 #guide p {
   margin: 6px 0 0;
@@ -313,4 +352,19 @@ input[type="range"] {
 #guide p.done {
   color: #d6f58a;
   text-decoration: line-through;
+}
+
+body.mode-paint #view { cursor: crosshair; }
+
+@media (max-width: 720px) {
+  #hud { padding: 10px; }
+  .top { padding: 10px 12px 8px; }
+  h1 { font-size: 22px; }
+  .tagline { display: none; }
+  .stat strong { font-size: 18px; }
+  .tools { gap: 6px; padding: 8px; }
+  button, .axis { padding: 6px 10px; font-size: 13px; }
+  #guide { width: min(240px, 100%); padding: 8px 10px; }
+  #guide p { font-size: 12px; }
+  .hint { font-size: 12px; }
 }
