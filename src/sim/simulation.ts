@@ -30,6 +30,7 @@ import {
 } from './constants';
 import { diffuse, evaporate } from './pheromone';
 import { makeRng } from './rng';
+import { chamberSlotCount, preferredSlots, slotPose, surfaceSlotCount, tunnelSlotCount } from './slots';
 
 const DIRS: ReadonlyArray<readonly [number, number, number]> = [
   [1, 0, 0],
@@ -66,6 +67,11 @@ export interface AntState {
   reason: ReasonCode;
   /** Sim tick when this worker becomes visible and starts walking. */
   emergeAt: number;
+  /** Slot held in the current cell. */
+  slot: number;
+  /** Slot reserved in the destination cell. */
+  nslot: number;
+  roll: number;
 }
 
 export interface PlaceQueenResult {
@@ -348,8 +354,16 @@ export class Simulation {
     return painted;
   }
 
+  /** Cells the colony dug on its own during the last tick. */
+  autoDug: number[] = [];
+  blockedDecisions = 0;
+  moveDecisions = 0;
+  slotBlocked = 0;
+  slotChecks = 0;
+
   tick(): void {
     this.tickCount++;
+    this.widenEntrance();
     this.releaseWorkers();
     this.recountCrowd();
     this.reserved.set(this.crowd);
@@ -401,6 +415,8 @@ export class Simulation {
       out[o + 5] = a.carrying ? 1 : 0;
       out[o + 6] = a.reason;
       out[o + 7] = this.tickCount >= a.emergeAt ? 1 : 0;
+      out[o + 8] = a.slot;
+      out[o + 9] = a.roll;
     }
     return out;
   }
@@ -527,7 +543,31 @@ export class Simulation {
       carryingFar: false,
       reason: Reason.Wander,
       emergeAt: 0,
+      slot: 0,
+      nslot: 0,
+      roll: 0,
     };
+  }
+
+  /**
+   * The one-cell entrance shaft stays a bottleneck even with wall slots, so the
+   * colony widens the shaft beside the queen, one cell at a time.
+   */
+  private widenEntrance(): void {
+    this.autoDug = [];
+    if (!this.queen) return;
+    if (this.tickCount % (SIM_HZ * 4) !== 0) return;
+    const x = this.queen.x + 1;
+    const z = this.queen.z;
+    if (x >= this.w) return;
+    for (let y = this.queen.y; y < this.surfaceY; y++) {
+      if (!this.isSolid(x, y, z)) continue;
+      if (!this.isWalkable(this.queen.x, y, z)) continue;
+      if (!this.excavate(x, y, z)) continue;
+      this.refresh();
+      this.autoDug.push(this.index(x, y, z));
+      return;
+    }
   }
 
   /** Place waiting workers only into cells that are still under the occupancy cap. */
@@ -548,6 +588,9 @@ export class Simulation {
       const ant = this.makeAnt(id, spot.x, spot.y, spot.z);
       ant.t = (id * 0.17) % 0.84;
       ant.emergeAt = this.tickCount + Math.floor(id / 2) * 3;
+      const slot = this.freeSlot(spot.x, spot.y, spot.z, ant);
+      ant.slot = slot < 0 ? 0 : slot;
+      ant.nslot = ant.slot;
       this.ants.push(ant);
       const i = this.index(spot.x, spot.y, spot.z);
       if (this.crowd[i] < 255) this.crowd[i] += 1;
@@ -619,14 +662,13 @@ export class Simulation {
   }
 
   cellCap(x: number, y: number, z: number): number {
-    if (y >= this.surfaceY) return SURFACE_CAP;
+    if (y >= this.surfaceY) return Math.min(SURFACE_CAP, surfaceSlotCount());
     let exits = 0;
     if (this.isWalkable(x + 1, y, z)) exits++;
     if (this.isWalkable(x - 1, y, z)) exits++;
     if (this.isWalkable(x, y, z + 1)) exits++;
     if (this.isWalkable(x, y, z - 1)) exits++;
-    // A one-cell tunnel has two exits. Wider rooms can hold a short queue.
-    if (exits > 2) return 4;
+    if (exits > 2) return chamberSlotCount();
     const roomy = (nx: number, nz: number) => {
       if (!this.isWalkable(nx, y, nz)) return false;
       let n = 0;
@@ -636,8 +678,41 @@ export class Simulation {
       if (this.isWalkable(nx, y, nz - 1)) n++;
       return n >= 3;
     };
-    if (roomy(x + 1, z) || roomy(x - 1, z) || roomy(x, z + 1) || roomy(x, z - 1)) return 4;
-    return TUNNEL_CAP;
+    if (roomy(x + 1, z) || roomy(x - 1, z) || roomy(x, z + 1) || roomy(x, z - 1)) return chamberSlotCount();
+    return tunnelSlotCount(this.isSolid(x, y + 1, z));
+  }
+
+  slotTaken(x: number, y: number, z: number, slot: number, ignore: AntState | null): boolean {
+    for (const ant of this.ants) {
+      if (ant === ignore) continue;
+      if (ant.cx === x && ant.cy === y && ant.cz === z && ant.slot === slot) return true;
+      if ((ant.nx !== ant.cx || ant.ny !== ant.cy || ant.nz !== ant.cz) && ant.nx === x && ant.ny === y && ant.nz === z && ant.nslot === slot) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  freeSlot(x: number, y: number, z: number, ant: AntState): number {
+    const count = this.cellCap(x, y, z);
+    for (const slot of preferredSlots(count, ant.carrying)) {
+      if (!this.slotTaken(x, y, z, slot, ant)) return slot;
+    }
+    return -1;
+  }
+
+  sharedSlot(): boolean {
+    const seen = new Set<string>();
+    for (const ant of this.ants) {
+      const key = `${ant.cx},${ant.cy},${ant.cz},${ant.slot}`;
+      if (seen.has(key)) return true;
+      seen.add(key);
+      if (ant.nx === ant.cx && ant.ny === ant.cy && ant.nz === ant.cz) continue;
+      const next = `${ant.nx},${ant.ny},${ant.nz},${ant.nslot}`;
+      if (seen.has(next)) return true;
+      seen.add(next);
+    }
+    return false;
   }
 
   reservedAt(x: number, y: number, z: number): number {
@@ -670,68 +745,20 @@ export class Simulation {
   }
 
   private syncPosition(ant: AntState): void {
-    const a = this.stand(ant.cx, ant.cy, ant.cz);
-    const b = this.stand(ant.nx, ant.ny, ant.nz);
+    const tunnelA = this.cellCap(ant.cx, ant.cy, ant.cz) <= TUNNEL_CAP && ant.cy < this.surfaceY;
+    const tunnelB = this.cellCap(ant.nx, ant.ny, ant.nz) <= TUNNEL_CAP && ant.ny < this.surfaceY;
+    const a = slotPose(ant.cx, ant.cy, ant.cz, ant.slot, ant.yaw, this.hasFloor(ant.cx, ant.cy, ant.cz), tunnelA);
+    const b = slotPose(ant.nx, ant.ny, ant.nz, ant.nslot, ant.yaw, this.hasFloor(ant.nx, ant.ny, ant.nz), tunnelB);
     const t = Math.min(1, Math.max(0, ant.t));
     ant.x = a.x + (b.x - a.x) * t;
     ant.y = a.y + (b.y - a.y) * t;
     ant.z = a.z + (b.z - a.z) * t;
-    const lane = ((ant.id % 5) - 2) * 0.048;
-    ant.x += Math.cos(ant.yaw) * lane;
-    ant.z -= Math.sin(ant.yaw) * lane;
+    ant.roll = a.roll + (b.roll - a.roll) * t;
   }
 
   /** Soft local separation so workers form a stream instead of one overlapping clump. */
   private separateAnts(): void {
-    const minDist = 0.26;
-    const bucket = 0.52;
-    for (let iter = 0; iter < 4; iter++) {
-      const bins = new Map<string, number[]>();
-      for (let i = 0; i < this.ants.length; i++) {
-        const ant = this.ants[i];
-        const key = `${Math.floor(ant.x / bucket)},${Math.floor(ant.z / bucket)},${Math.floor(ant.y * 2)}`;
-        const list = bins.get(key);
-        if (list) list.push(i);
-        else bins.set(key, [i]);
-      }
-      for (let i = 0; i < this.ants.length; i++) {
-        const a = this.ants[i];
-        const bx = Math.floor(a.x / bucket);
-        const bz = Math.floor(a.z / bucket);
-        const by = Math.floor(a.y * 2);
-        for (let ox = -1; ox <= 1; ox++) {
-          for (let oz = -1; oz <= 1; oz++) {
-            const near = bins.get(`${bx + ox},${bz + oz},${by}`);
-            if (!near) continue;
-            for (const j of near) {
-              if (j <= i) continue;
-              const b = this.ants[j];
-              const dx = b.x - a.x;
-              const dz = b.z - a.z;
-              if (Math.abs(b.y - a.y) > 0.28) continue;
-              let dist = Math.hypot(dx, dz);
-              if (dist < 1e-5) {
-                const push = 0.06;
-                const ang = (a.id + 1) * 1.7 + iter;
-                a.x -= Math.cos(ang) * push;
-                a.z -= Math.sin(ang) * push;
-                b.x += Math.cos(ang) * push;
-                b.z += Math.sin(ang) * push;
-                continue;
-              }
-              if (dist >= minDist) continue;
-              const push = (minDist - dist) * 0.48;
-              const nx = dx / dist;
-              const nz = dz / dist;
-              a.x -= nx * push;
-              a.z -= nz * push;
-              b.x += nx * push;
-              b.z += nz * push;
-            }
-          }
-        }
-      }
-    }
+    // Slots already keep workers apart. Pushing them afterward would overlap the lanes.
   }
 
   private deposit(x: number, y: number, z: number, amount: number): void {
@@ -748,6 +775,7 @@ export class Simulation {
     ant.cx = ant.nx;
     ant.cy = ant.ny;
     ant.cz = ant.nz;
+    ant.slot = ant.nslot;
     ant.t = 0;
     if (ant.carrying) {
       // Farther from the nest (closer to food) gets a stronger drop, so the
@@ -805,8 +833,12 @@ export class Simulation {
       const y = ant.cy + dy;
       const z = ant.cz + dz;
       if (!this.isWalkable(x, y, z)) continue;
-      if (!(x === ant.cx && y === ant.cy && z === ant.cz) && this.reservedAt(x, y, z) >= this.cellCap(x, y, z)) {
-        continue;
+      if (!(x === ant.cx && y === ant.cy && z === ant.cz)) {
+        this.slotChecks++;
+        if (this.freeSlot(x, y, z, ant) < 0) {
+          this.slotBlocked++;
+          continue;
+        }
       }
       let w = 1;
       if (x === ant.px && y === ant.py && z === ant.pz) w = 0.08;
@@ -866,10 +898,13 @@ export class Simulation {
       options.push({ x, y, z, dx, dy, dz, w });
     }
 
+    this.moveDecisions++;
     if (options.length === 0) {
+      this.blockedDecisions++;
       ant.nx = ant.cx;
       ant.ny = ant.cy;
       ant.nz = ant.cz;
+      ant.nslot = ant.slot;
       ant.reason = ant.carrying ? Reason.Carry : Reason.Wander;
       return;
     }
@@ -890,10 +925,14 @@ export class Simulation {
     ant.ny = pick.y;
     ant.nz = pick.z;
     if (pick.x !== ant.cx || pick.y !== ant.cy || pick.z !== ant.cz) {
+      const slot = this.freeSlot(pick.x, pick.y, pick.z, ant);
+      ant.nslot = slot < 0 ? ant.slot : slot;
       // The worker still occupies the old cell until it arrives, so only the
       // destination is reserved now. The old cell is released on arrival.
       const to = this.index(pick.x, pick.y, pick.z);
       if (this.reserved[to] < 255) this.reserved[to] += 1;
+    } else {
+      ant.nslot = ant.slot;
     }
     ant.dx = pick.dx;
     ant.dy = pick.dy;

@@ -144,6 +144,7 @@ function loop(): void {
     const maxSteps = Math.max(2, speed * 2);
     while (acc >= tickMs && steps < maxSteps) {
       sim.tick();
+      if (sim.autoDug.length > 0) post({ type: 'digResult', cells: sim.autoDug.slice() });
       acc -= tickMs;
       steps++;
     }

@@ -116,6 +116,9 @@ interface Ghost {
   alive: boolean;
   phase: number;
   emerged: boolean;
+  roll: number;
+  fromRoll: number;
+  toRoll: number;
 }
 
 function chunkOfOrigin(origin: number): number {
@@ -675,6 +678,9 @@ export class WorldView {
           alive: true,
           phase: id * 1.618,
           emerged: ants[i + 7] > 0.5,
+          roll: ants[i + 9] ?? 0,
+          fromRoll: ants[i + 9] ?? 0,
+          toRoll: ants[i + 9] ?? 0,
         };
         this.ghosts.set(id, ghost);
       } else {
@@ -684,10 +690,13 @@ export class WorldView {
         ghost.fromY = jump > 2.5 ? y : pose.y;
         ghost.fromZ = jump > 2.5 ? z : pose.z;
         ghost.fromYaw = jump > 2.5 ? yaw : pose.yaw;
+        ghost.fromRoll = jump > 2.5 ? (ants[i + 9] ?? 0) : pose.roll;
         ghost.toX = x;
         ghost.toY = y;
         ghost.toZ = z;
         ghost.toYaw = yaw;
+        ghost.toRoll = ants[i + 9] ?? 0;
+        ghost.roll = ghost.toRoll;
         ghost.carrying = ants[i + 5] > 0.5;
         ghost.reason = ants[i + 6];
         ghost.emerged = ants[i + 7] > 0.5;
@@ -1592,12 +1601,13 @@ export class WorldView {
     this.syncStencil(key, geometry);
   }
 
-  private pose(ghost: Ghost, alpha: number): { x: number; y: number; z: number; yaw: number } {
+  private pose(ghost: Ghost, alpha: number): { x: number; y: number; z: number; yaw: number; roll: number } {
     return {
       x: lerp(ghost.fromX, ghost.toX, alpha),
       y: lerp(ghost.fromY, ghost.toY, alpha),
       z: lerp(ghost.fromZ, ghost.toZ, alpha),
       yaw: lerpAngle(ghost.fromYaw, ghost.toYaw, alpha),
+      roll: lerp(ghost.fromRoll, ghost.toRoll, alpha),
     };
   }
 
@@ -1633,6 +1643,7 @@ export class WorldView {
       const scale = this.viewScale(pose.x, pose.y, pose.z) * (followed ? 1.06 : 1) * (ghost.carrying ? 1.03 : 1);
       this.dummy.position.set(pose.x, pose.y, pose.z);
       this.dummy.rotation.set(0, pose.yaw, 0);
+      this.dummy.rotateZ(pose.roll);
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.antMesh.setMatrixAt(n, this.dummy.matrix);
@@ -1645,6 +1656,7 @@ export class WorldView {
         this.mouthWorld.applyAxisAngle(this.dummy.up, pose.yaw);
         this.dummy.position.set(pose.x + this.mouthWorld.x, pose.y + this.mouthWorld.y, pose.z + this.mouthWorld.z);
         this.dummy.rotation.set(0, pose.yaw, 0);
+        this.dummy.rotateZ(pose.roll);
         this.dummy.scale.setScalar(scale);
         this.dummy.updateMatrix();
         this.foodMesh.setMatrixAt(foodN, this.dummy.matrix);
