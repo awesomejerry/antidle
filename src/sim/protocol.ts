@@ -4,7 +4,7 @@ export type InMsg =
   | { type: 'init'; seed: number; dug: number[]; queen: [number, number, number] | null }
   | { type: 'dig'; x: number; y: number; z: number; radius: number }
   | { type: 'placeQueen'; x: number; y: number; z: number }
-  | { type: 'paint'; cells: Array<[number, number, number]> }
+  | { type: 'paint'; cells: Array<[number, number, number]>; stroke: number }
   | { type: 'setSpeed'; speed: number }
   | { type: 'reset'; seed: number };
 

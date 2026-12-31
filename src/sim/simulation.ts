@@ -100,6 +100,9 @@ export class Simulation {
   farFoodCollected = 0;
   paintSupply = PAINT_SUPPLY_MAX;
   tickCount = 0;
+  private paintStrokeId = 0;
+  private paintStrokeCells = new Set<number>();
+  private nextPaintStroke = 1;
 
   private readonly rng: () => number;
   private readonly walk: Uint8Array;
@@ -290,9 +293,20 @@ export class Simulation {
     return true;
   }
 
-  paintStroke(cells: ArrayLike<readonly [number, number, number]> | Array<[number, number, number]>): number {
+  /**
+   * Charge each cell at most once per stroke id. A later stroke may paint
+   * the same cells again. Omitting the id starts a new stroke.
+   */
+  paintStroke(
+    cells: ArrayLike<readonly [number, number, number]> | Array<[number, number, number]>,
+    strokeId?: number,
+  ): number {
+    const id = strokeId ?? this.nextPaintStroke++;
+    if (id !== this.paintStrokeId) {
+      this.paintStrokeId = id;
+      this.paintStrokeCells.clear();
+    }
     let painted = 0;
-    const seen = new Set<number>();
     for (let k = 0; k < cells.length; k++) {
       const cell = cells[k];
       const x = cell[0];
@@ -300,9 +314,11 @@ export class Simulation {
       const z = cell[2];
       if (!this.inBounds(x, y, z)) continue;
       const i = this.index(x, y, z);
-      if (seen.has(i)) continue;
-      seen.add(i);
-      if (this.paint(x, y, z)) painted++;
+      if (this.paintStrokeCells.has(i)) continue;
+      if (this.paint(x, y, z)) {
+        this.paintStrokeCells.add(i);
+        painted++;
+      }
     }
     return painted;
   }

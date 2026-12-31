@@ -93,6 +93,27 @@ describe('paint supply', () => {
     expect(sim.paintSupply).toBeLessThanOrEqual(PAINT_SUPPLY_MAX);
   });
 
+  it('charges each cell once during overlapping drag segments of one stroke', () => {
+    const sim = nestSim(8);
+    const stroke = line(16, 16, 10, 16, sim.surfaceY);
+    expect(stroke.length).toBe(7);
+    // Real drag flow: each move resends the segment from the previous cell,
+    // including the shared endpoint, and small moves stay inside one cell.
+    let previous = stroke[0];
+    sim.paintStroke([previous], 4);
+    for (const cell of stroke) {
+      const segment = line(previous[0], previous[2], cell[0], cell[2], cell[1]);
+      sim.paintStroke(segment, 4);
+      sim.paintStroke([cell], 4);
+      sim.paintStroke([cell], 4);
+      previous = cell;
+    }
+    expect(PAINT_SUPPLY_MAX - sim.paintSupply).toBeCloseTo(PAINT_COST * stroke.length, 5);
+    const afterFirst = sim.paintSupply;
+    sim.paintStroke(stroke, 5);
+    expect(afterFirst - sim.paintSupply).toBeCloseTo(PAINT_COST * stroke.length, 5);
+  });
+
   it('lets an unreinforced painted stroke evaporate', () => {
     const sim = nestSim(6);
     expect(sim.paint(12, sim.surfaceY, 12)).toBe(true);

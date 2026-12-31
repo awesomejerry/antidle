@@ -91,7 +91,7 @@ function handle(msg: InMsg): void {
     return;
   }
   if (msg.type === 'paint') {
-    sim.paintStroke(msg.cells);
+    sim.paintStroke(msg.cells, msg.stroke);
     postSnapshot();
     return;
   }

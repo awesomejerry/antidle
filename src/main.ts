@@ -164,6 +164,7 @@ let dugOnce = false;
 let pointerWasLocked = false;
 let playClimb = false;
 let paintHeld = false;
+let paintStrokeId = 0;
 let paintedOnce = false;
 let paintSupply = 120;
 let paintMax = 120;
@@ -419,7 +420,7 @@ function paintAt(clientX: number, clientY: number): void {
       ? paintLine(lastPaint.x, lastPaint.z, cell.x, cell.z, cell.y)
       : [[cell.x, cell.y, cell.z] as [number, number, number]];
   lastPaint = cell;
-  worker.postMessage({ type: 'paint', cells });
+  worker.postMessage({ type: 'paint', cells, stroke: paintStrokeId });
   if (!paintedOnce) {
     paintedOnce = true;
     renderChrome();
@@ -604,6 +605,7 @@ canvas.addEventListener('pointerdown', (event) => {
   if (mode === 'paint') {
     paintHeld = true;
     lastPaint = null;
+    paintStrokeId += 1;
     canvas.setPointerCapture(event.pointerId);
     paintAt(event.clientX, event.clientY);
     return;
@@ -823,7 +825,8 @@ const playtest = {
   paintSupply: () => paintSupply,
   farFood: () => farFoodCollected,
   paintStroke: (cells: Array<[number, number, number]>) => {
-    worker.postMessage({ type: 'paint', cells });
+    paintStrokeId += 1;
+    worker.postMessage({ type: 'paint', cells, stroke: paintStrokeId });
     paintedOnce = true;
     renderChrome();
   },
