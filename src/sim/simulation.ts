@@ -53,6 +53,8 @@ export interface AntState {
   yaw: number;
   carrying: boolean;
   reason: ReasonCode;
+  /** Sim tick when this worker becomes visible and starts walking. */
+  emergeAt: number;
 }
 
 export interface PlaceQueenResult {
@@ -236,6 +238,7 @@ export class Simulation {
       const spot = spots[i % spots.length];
       const ant = this.makeAnt(i, spot.x, spot.y, spot.z);
       ant.t = ((i * 0.17) % 0.84);
+      ant.emergeAt = Math.floor(i / 2) * 3;
       this.ants.push(ant);
     }
     this.recountCrowd();
@@ -252,6 +255,7 @@ export class Simulation {
     this.recountCrowd();
     const step = ANT_CELLS_PER_SEC / SIM_HZ;
     for (const ant of this.ants) {
+      if (this.tickCount < ant.emergeAt) continue;
       if (ant.nx === ant.cx && ant.ny === ant.cy && ant.nz === ant.cz) {
         ant.t += step;
         if (ant.t >= 1) {
@@ -285,6 +289,7 @@ export class Simulation {
       out[o + 4] = a.yaw;
       out[o + 5] = a.carrying ? 1 : 0;
       out[o + 6] = a.reason;
+      out[o + 7] = this.tickCount >= a.emergeAt ? 1 : 0;
     }
     return out;
   }
@@ -398,6 +403,7 @@ export class Simulation {
       yaw: (id * 2.399963) % (Math.PI * 2),
       carrying: false,
       reason: Reason.Wander,
+      emergeAt: 0,
     };
   }
 

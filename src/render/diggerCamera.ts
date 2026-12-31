@@ -165,11 +165,12 @@ export function resolveDiggerCamera(
   if (firstPerson) {
     const cx = Math.floor(pose.x) + 0.5;
     const cz = Math.floor(pose.z) + 0.5;
+    const lookingDown = pose.pitch < -0.85;
     const eye = nudgeOpen(
       world,
       {
         x: pose.x + (cx - pose.x) * 0.35,
-        y: pose.y + DIGGER_EYE,
+        y: pose.y + DIGGER_EYE + (lookingDown ? 0.12 : 0),
         z: pose.z + (cz - pose.z) * 0.35,
       },
       FIRST_PERSON_RADIUS,
@@ -204,7 +205,7 @@ export function resolveDiggerCamera(
     const cz = Math.floor(pose.z) + 0.5;
     desired = {
       x: cx,
-      y: pose.y + (lookingDown ? 2.45 : 1.95),
+      y: Math.min(SURFACE_Y - 0.25, pose.y + (lookingDown ? 2.45 : 1.55)),
       z: cz,
     };
     reach = lookingDown ? 2.1 : 2.4;

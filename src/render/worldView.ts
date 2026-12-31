@@ -109,6 +109,7 @@ interface Ghost {
   reason: number;
   alive: boolean;
   phase: number;
+  emerged: boolean;
 }
 
 function chunkOfOrigin(origin: number): number {
@@ -360,9 +361,9 @@ export class WorldView {
     this.scene.add(this.queen);
     this.queenLight = new PointLight(0xffc56a, 0, 7, 2);
     this.scene.add(this.queenLight);
-    this.headlamp = new PointLight(0xffe2b0, 0, 16, 1.15);
+    this.headlamp = new PointLight(0xffe2b0, 0, 11, 1.8);
     this.scene.add(this.headlamp);
-    this.headSpot = new SpotLight(0xfff0cc, 0, 18, 0.78, 0.32, 1.05);
+    this.headSpot = new SpotLight(0xfff0cc, 0, 14, 0.62, 0.55, 1.7);
     this.headSpot.target.position.set(0, 0, 1);
     this.scene.add(this.headSpot);
     this.scene.add(this.headSpot.target);
@@ -449,7 +450,7 @@ export class WorldView {
 
     this.debris = new InstancedMesh(
       new BoxGeometry(0.08, 0.06, 0.07),
-      new MeshStandardMaterial({ color: 0x8a5a32, roughness: 0.92, metalness: 0 }),
+      new MeshBasicMaterial({ color: 0x6b4428 }),
       48,
     );
     this.debris.count = 0;
@@ -566,6 +567,7 @@ export class WorldView {
       return;
     }
     this.queenPresent = true;
+    this.hideQueenPreview();
     const y = this.hasFloor(cell.x, cell.y, cell.z) ? cell.y + 0.04 : cell.y + 0.2;
     this.queenBaseY = y;
     this.queen.position.set(cell.x + 0.5, y, cell.z + 0.5);
@@ -606,6 +608,7 @@ export class WorldView {
           reason: ants[i + 6],
           alive: true,
           phase: id * 1.618,
+          emerged: ants[i + 7] > 0.5,
         };
         this.ghosts.set(id, ghost);
       } else {
@@ -621,6 +624,7 @@ export class WorldView {
         ghost.toYaw = yaw;
         ghost.carrying = ants[i + 5] > 0.5;
         ghost.reason = ants[i + 6];
+        ghost.emerged = ants[i + 7] > 0.5;
         ghost.alive = true;
       }
     }
@@ -881,7 +885,7 @@ export class WorldView {
     lamp.position.set(0, 0.52, 0.28);
     this.diggerMats.push(lamp.material as MeshStandardMaterial);
     group.add(abdomen, thorax, head, glass, helm, pack, lamp);
-    group.scale.setScalar(1.18);
+    group.scale.setScalar(1.42);
     const legs: Array<[number, number]> = [
       [-1, -0.1],
       [1, -0.1],
@@ -935,10 +939,20 @@ export class WorldView {
     if (cameraSphereBlocked(this.voxelWorld(), this.camera.position.x, this.camera.position.y, this.camera.position.z, 0.08)) {
       this.camera.position.copy(target);
     }
-    if (cameraSphereBlocked(this.voxelWorld(), this.camera.position.x, this.camera.position.y, this.camera.position.z, 0.08)) {
+    const camCellSolid = this.isSolid(
+      Math.floor(this.camera.position.x),
+      Math.floor(this.camera.position.y),
+      Math.floor(this.camera.position.z),
+    );
+    if (
+      camCellSolid ||
+      cameraSphereBlocked(this.voxelWorld(), this.camera.position.x, this.camera.position.y, this.camera.position.z, 0.08)
+    ) {
       const cx = Math.floor(pose.x) + 0.5;
       const cz = Math.floor(pose.z) + 0.5;
-      this.camera.position.set(cx, Math.max(pose.y + 0.7, this.camera.position.y), cz);
+      let cy = pose.y + 0.72;
+      while (cy > pose.y + 0.4 && this.isSolid(Math.floor(cx), Math.floor(cy), Math.floor(cz))) cy -= 0.15;
+      this.camera.position.set(cx, cy, cz);
     }
     this.camera.lookAt(resolved.lookX, resolved.lookY, resolved.lookZ);
     this.setDiggerFade(firstPerson ? 1 : resolved.fade);
@@ -975,12 +989,13 @@ export class WorldView {
       return;
     }
     const underground = Math.min(1, Math.max(0, (SURFACE_Y - 0.15 - pose.y) / 1.4));
-    this.ambient.intensity = 0.48 - underground * 0.12;
-    this.hemi.intensity = 0.72 - underground * 0.22;
-    this.headlamp.intensity = 1.15 + underground * 2.4;
-    this.headSpot.intensity = 0.85 + underground * 3.2;
-    this.caveFill.intensity = 0.28 + underground * 0.7;
-    this.renderer.toneMappingExposure = 1.05 - underground * 0.12;
+    this.ambient.intensity = 0.34 - underground * 0.08;
+    this.hemi.intensity = 0.42 - underground * 0.12;
+    const lookingDown = pose.pitch < -0.85;
+    this.headlamp.intensity = 1.15 + underground * (lookingDown ? 2.6 : 2.0);
+    this.headSpot.intensity = 0.8 + underground * (lookingDown ? 3.1 : 2.4);
+    this.caveFill.intensity = 0.22 + underground * 0.45;
+    this.renderer.toneMappingExposure = 1.02 - underground * 0.06;
     const lookX = Math.sin(pose.yaw) * Math.cos(pose.pitch);
     const lookY = Math.sin(pose.pitch);
     const lookZ = Math.cos(pose.yaw) * Math.cos(pose.pitch);
@@ -1132,9 +1147,13 @@ export class WorldView {
     }
     if (this.pilot && this.pilotPose) this.updateDiggerCamera(this.pilotPose, this.pilotFirst);
     else if (this.followId !== null) {
+      this.digger.visible = false;
+      this.diggerShadow.visible = false;
       this.setCaveLight(null);
       this.updateFollow(alpha);
     } else {
+      this.digger.visible = false;
+      this.diggerShadow.visible = false;
       this.setCaveLight(null);
       this.controls.enabled = true;
       this.controls.update();
@@ -1423,8 +1442,16 @@ export class WorldView {
     const gaitMove = this.gaitMove.array as Float32Array;
     for (const ghost of this.ghosts.values()) {
       if (n >= ANT_MAX) break;
+      if (!ghost.emerged) continue;
       const pose = this.pose(ghost, alpha);
       const followed = ghost.id === this.followId;
+      const camDist = Math.hypot(
+        this.camera.position.x - pose.x,
+        this.camera.position.y - pose.y,
+        this.camera.position.z - pose.z,
+      );
+      // Near the lens, workers hide so the nest view stays readable.
+      if (!followed && camDist < 0.95) continue;
       const travel = Math.hypot(ghost.toX - ghost.fromX, ghost.toY - ghost.fromY, ghost.toZ - ghost.fromZ);
       const moving = Math.min(1, travel / 0.07);
       const scale = this.viewScale(pose.x, pose.y, pose.z) * (followed ? 1.06 : 1) * (ghost.carrying ? 1.03 : 1);

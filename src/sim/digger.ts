@@ -437,10 +437,6 @@ export function facePoint(aim: DigAim): { x: number; y: number; z: number } {
   };
 }
 
-function occupiesQueen(x: number, y: number, z: number, queen: { x: number; y: number; z: number }): boolean {
-  return Math.floor(x) === queen.x && Math.floor(z) === queen.z && y < queen.y + 1.15;
-}
-
 function nearbySurfaceStand(
   world: VoxelWorld,
   surfaceY: number,
@@ -480,8 +476,9 @@ export function spawnDigger(
     }
   }
   const dropped = { x, y, z, vx: 0, vy: 0, vz: 0, yaw: 0.2, pitch: -0.32 };
-  if (queen && occupiesQueen(dropped.x, dropped.y, dropped.z, queen)) {
-    return nearbySurfaceStand(world, surfaceY, x, z) ?? { ...dropped, y: surfaceY };
+  // A reload with a nest stands on the surface by the entrance, not in the chamber.
+  if (queen) {
+    return nearbySurfaceStand(world, surfaceY, x, z) ?? { ...dropped, y: surfaceY, pitch: -0.55 };
   }
   return dropped;
 }

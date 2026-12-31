@@ -40,6 +40,7 @@ describe('digger collision', () => {
     for (let y = 6; y < SURFACE_Y; y++) clear(world, 16, y, 16);
     const pose = spawnDigger(world, SURFACE_Y, { x: 16, y: 6, z: 16 });
     expect(pose.y).toBeGreaterThanOrEqual(SURFACE_Y - 0.05);
+    expect(Math.hypot(pose.x - 16.5, pose.z - 16.5)).toBeGreaterThan(0.6);
     expect(Math.floor(pose.x) === 16 && Math.floor(pose.z) === 16 && pose.y < 7.2).toBe(false);
   });
 
