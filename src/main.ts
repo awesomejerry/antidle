@@ -167,6 +167,7 @@ let paintHeld = false;
 let paintedOnce = false;
 let paintSupply = 120;
 let paintMax = 120;
+let farFoodCollected = 0;
 let lastPaint: { x: number; y: number; z: number } | null = null;
 let paintEmptyTold = false;
 let frames = 0;
@@ -419,7 +420,10 @@ function paintAt(clientX: number, clientY: number): void {
       : [[cell.x, cell.y, cell.z] as [number, number, number]];
   lastPaint = cell;
   worker.postMessage({ type: 'paint', cells });
-  paintedOnce = true;
+  if (!paintedOnce) {
+    paintedOnce = true;
+    renderChrome();
+  }
 }
 
 function placeFromAim(): void {
@@ -682,6 +686,7 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     world.setSnapshot(msg.ants, msg.pheroIndex, msg.pheroValue, performance.now(), msg.pheroPainted);
     paintSupply = msg.paintSupply;
     paintMax = msg.paintMax;
+    farFoodCollected = msg.farFoodCollected;
     el.paintSupply.textContent = String(Math.floor(paintSupply));
     el.paintFill.style.width = `${Math.max(0, Math.min(100, (paintSupply / Math.max(1, paintMax)) * 100))}%`;
     el.food.textContent = String(msg.foodCollected);
@@ -816,6 +821,7 @@ const playtest = {
   setMode,
   setSpeed,
   paintSupply: () => paintSupply,
+  farFood: () => farFoodCollected,
   paintStroke: (cells: Array<[number, number, number]>) => {
     worker.postMessage({ type: 'paint', cells });
     paintedOnce = true;
@@ -827,6 +833,7 @@ const playtest = {
     world.setPaintPreview(cell);
     return cell;
   },
+  hidePaintPreview: () => world.setPaintPreview(null),
   digCell: (x: number, y: number, z: number) => {
     worker.postMessage({ type: 'dig', x: x + 0.5, y: y + 0.5, z: z + 0.5, radius: DIG_BLOCK_RADIUS });
   },
@@ -854,6 +861,7 @@ const playtest = {
     if (pose && voxels) pose = returnToSurface(pose, voxels, SURFACE_Y);
   },
   food: () => Number(el.food.textContent ?? '0'),
+  project: (x: number, y: number, z: number) => world.project(x, y, z),
   ants: () => Number(el.ants.textContent ?? '0'),
   fps: () => el.fps.textContent ?? '',
   queen: () => queen,
@@ -865,6 +873,16 @@ const playtest = {
   },
   followCarrier: () => {
     const antId = world.carryingAntId() ?? world.surfaceAntId() ?? world.firstAntId();
+    if (antId === null || !queen) return null;
+    following = true;
+    world.follow(antId);
+    world.setSmell(true);
+    world.hideHover();
+    renderChrome();
+    return antId;
+  },
+  followNear: (x: number, z: number) => {
+    const antId = world.antNear(x, z);
     if (antId === null || !queen) return null;
     following = true;
     world.follow(antId);

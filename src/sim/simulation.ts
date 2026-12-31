@@ -697,12 +697,13 @@ export class Simulation {
         if (dist2 <= senseR2) w *= 1 + (senseR2 - dist2) * 1.6;
         const d0 = this.homeDist(ant.cx, ant.cy, ant.cz);
         const d1 = this.homeDist(x, y, z);
-        // A recruitment trail leads away from the nest. Wanderers without scent
-        // turn back before they blanket the whole map, so the far food stays rare.
-        if (hereP >= 0.85 && d0 >= 0 && d1 >= 0) {
+        // A recruitment trail leads away from the nest. Faint diffused scent is
+        // not a trail, so wanderers still turn back and the far food stays rare.
+        const onTrail = hereP >= 3.2;
+        if (onTrail && d0 >= 0 && d1 >= 0) {
           if (d1 > d0) w *= 2.4;
           else if (d1 < d0) w *= 0.42;
-        } else if (hereP < 0.55 && d0 >= FORAGE_LEASH && d1 > d0) {
+        } else if (!onTrail && d0 >= FORAGE_LEASH && d1 > d0) {
           w *= 0.08;
         }
         if (hereP < 0.55) {

@@ -317,7 +317,7 @@ export class WorldView {
       map: makeScentTexture(),
       color: 0xffffff,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.28,
       depthWrite: false,
       blending: AdditiveBlending,
       toneMapped: false,
@@ -333,13 +333,14 @@ export class WorldView {
     this.addFood(this.food, 0xc4372e, 0xffe08a);
     this.addFood(this.farFood, 0x6a4ad4, 0xc9b6ff);
     this.paintPreview = new Mesh(
-      new RingGeometry(0.42, 0.72, 28),
+      new RingGeometry(0.55, 0.95, 32),
       new MeshBasicMaterial({
-        color: 0xffc46a,
+        color: 0xffe08a,
         side: DoubleSide,
         transparent: true,
-        opacity: 0.92,
+        opacity: 1,
         depthWrite: false,
+        depthTest: false,
         clippingPlanes: this.clipPlanes,
       }),
     );
@@ -661,7 +662,7 @@ export class WorldView {
   setSmell(on: boolean): void {
     if (this.smell === on) return;
     this.smell = on;
-    this.pheroMat.opacity = on ? 0.62 : 0.42;
+    this.pheroMat.opacity = on ? 0.58 : 0.4;
     this.soilMat.color.set(on ? 0xc8c0b8 : 0xffffff);
     this.antMat.emissive.set(on ? 0x6a3018 : 0x1c0c08);
     this.antMat.emissiveIntensity = on ? 0.42 : 0.12;
@@ -791,6 +792,20 @@ export class WorldView {
     this.camera.position.set(cx, cy, cz);
     this.look.copy(this.controls.target);
     this.controls.update();
+  }
+
+  antNear(x: number, z: number): number | null {
+    let best: number | null = null;
+    let bestD = Infinity;
+    for (const ghost of this.ghosts.values()) {
+      if (!ghost.emerged) continue;
+      const d = Math.hypot(ghost.toX - x, ghost.toZ - z);
+      if (d < bestD) {
+        bestD = d;
+        best = ghost.id;
+      }
+    }
+    return best;
   }
 
   firstAntId(): number | null {
@@ -1530,7 +1545,7 @@ export class WorldView {
       this.paintPreview.visible = false;
       return;
     }
-    this.paintPreview.position.set(cell.x + 0.5, cell.y + 0.08, cell.z + 0.5);
+    this.paintPreview.position.set(cell.x + 0.5, cell.y + 0.16, cell.z + 0.5);
     this.paintPreview.visible = true;
   }
 
@@ -1557,8 +1572,8 @@ export class WorldView {
   }
 
   private writePheromone(): void {
-    const threshold = this.smell ? 0.7 : 1.35;
-    const boost = this.smell ? 1.18 : 1;
+    const threshold = this.smell ? 0.55 : 1.2;
+    const boost = this.smell ? 1.08 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
     const field = new Map<number, { value: number; painted: number }>();
@@ -1597,10 +1612,10 @@ export class WorldView {
       const fade = Math.min(1, value / 56) ** 0.62;
       const mix = Math.min(1, painted / Math.max(0.001, value));
       // Ant trails stay lime. Painted scent shifts toward amber so the two read apart.
-      const r = Math.min(0.4, (0.14 + 0.16 * fade + 0.2 * mix) * boost);
-      const g = Math.min(0.42, (0.26 + 0.14 * fade - 0.04 * mix) * boost);
-      const b = Math.min(0.16, (0.04 + 0.08 * mix) * fade);
-      const width = (1.28 + 0.7 * fade) * boost;
+      const r = Math.min(this.smell ? 0.46 : 0.38, (0.14 + 0.14 * fade + 0.22 * mix) * boost);
+      const g = Math.min(this.smell ? 0.5 : 0.4, (0.28 + 0.14 * fade - 0.08 * mix) * boost);
+      const b = Math.min(0.14, (0.03 + 0.06 * mix) * fade);
+      const width = (1.18 + 0.55 * fade) * boost;
       return { r, g, b, width };
     };
     const drawFloor = (
@@ -1616,7 +1631,7 @@ export class WorldView {
       const tone = shade(value, painted);
       const onFloor = this.hasFloor(x, y, z) || y === SURFACE_Y;
       if (onFloor) {
-        if (!push(px, y + 0.32, pz, -Math.PI / 2, 0, tone.width * scale, tone.width * scale, tone.r, tone.g, tone.b)) {
+        if (!push(px, y + (this.smell ? 0.18 : 0.32), pz, -Math.PI / 2, 0, tone.width * scale, tone.width * scale, tone.r, tone.g, tone.b)) {
           return false;
         }
       }
