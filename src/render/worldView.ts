@@ -161,6 +161,12 @@ function makeVoidTexture(): CanvasTexture {
   return texture;
 }
 
+/** Compress saturated nest scent so a busy entrance reads as trails, not a blob. */
+function scentDisplay(value: number): number {
+  const n = Math.max(0, value) / 20;
+  return n / (1 + 1.15 * n);
+}
+
 function makeScentTexture(): CanvasTexture {
   const size = 128;
   const canvas = document.createElement('canvas');
@@ -1628,7 +1634,7 @@ export class WorldView {
             const nx = x + dx;
             const nz = z + dz;
             if (nx < 0 || nz < 0 || nx >= WORLD_W || nz >= WORLD_D) continue;
-            const w = dx === 0 && dz === 0 ? 6 : dx === 0 || dz === 0 ? 2 : 1;
+            const w = dx === 0 && dz === 0 ? 8 : dx === 0 || dz === 0 ? 1 : 0;
             const o = (nx + nz * WORLD_W) * 4;
             ant += src[o] * w;
             painted += src[o + 1] * w;
@@ -1641,7 +1647,7 @@ export class WorldView {
         const total = antN + paintN;
         const mixPaint = total <= 0.001 ? 0 : paintN / total;
         const hueMix = mixPaint < 0.18 ? 0 : mixPaint > 0.62 ? 1 : (mixPaint - 0.18) / 0.44;
-        const glow = Math.min(0.78, total * (this.smell ? 1.2 : 0.95));
+        const glow = Math.min(0.68, total * (this.smell ? 1.15 : 0.92));
         const floor = this.smell ? 0.04 : 0.015;
         const alpha = total < floor ? 0 : Math.min(1, (total - floor) / 0.16) * (this.smell ? 0.8 : 0.64);
         dst[o] = Math.round((0.28 + (1.0 - 0.28) * hueMix) * glow * 255);
@@ -1671,8 +1677,8 @@ export class WorldView {
       if (y !== SURFACE_Y) continue;
       const ant = Math.max(0, value - painted);
       const o = (x + z * WORLD_W) * 4;
-      this.pheroTexData[o] = Math.min(255, Math.round((ant / PHERO_CAP) * 255));
-      this.pheroTexData[o + 1] = Math.min(255, Math.round((painted / PHERO_CAP) * 255));
+      this.pheroTexData[o] = Math.min(255, Math.round(scentDisplay(ant) * 255));
+      this.pheroTexData[o + 1] = Math.min(255, Math.round(scentDisplay(painted) * 255));
       this.pheroTexData[o + 3] = 255;
     }
     this.blurPheromoneTexture();
@@ -1701,7 +1707,7 @@ export class WorldView {
       return true;
     };
     const shade = (value: number, painted: number): { r: number; g: number; b: number; width: number } => {
-      const fade = Math.min(1, value / 56) ** 0.62;
+      const fade = scentDisplay(value);
       const mix = Math.min(1, painted / Math.max(0.001, value));
       const paintHue = mix > 0.35;
       const r = Math.min(0.7, (paintHue ? 0.62 : 0.16) * fade * boost);

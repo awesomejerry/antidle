@@ -659,7 +659,11 @@ export class Simulation {
   private trailAmount(x: number, y: number, z: number): number {
     const dist = this.homeDist(x, y, z);
     const far = dist < 0 ? 10 : dist;
-    return PHERO_DEPOSIT * (0.3 + Math.min(1.35, far / 12));
+    const amount = PHERO_DEPOSIT * (0.3 + Math.min(1.35, far / 12));
+    // The entrance is walked constantly. A lighter drop keeps that scent a trail
+    // instead of a saturated wash, while the path out to food stays strong.
+    if (far <= 3) return amount * 0.38;
+    return amount;
   }
 
   private chooseNext(ant: AntState): void {
