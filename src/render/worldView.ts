@@ -325,7 +325,9 @@ export class WorldView {
       clippingPlanes: this.clipPlanes,
     });
     this.antMat = createWorkerMaterial();
+    this.antMat.clippingPlanes = this.clipPlanes;
     this.queenMat = createQueenMaterial();
+    this.queenMat.clippingPlanes = this.clipPlanes;
     this.foodMat = new MeshStandardMaterial({
       color: 0xc4372e,
       roughness: 0.4,
