@@ -626,7 +626,18 @@ export class Simulation {
     if (this.isWalkable(x, y, z + 1)) exits++;
     if (this.isWalkable(x, y, z - 1)) exits++;
     // A one-cell tunnel has two exits. Wider rooms can hold a short queue.
-    return exits <= 2 ? TUNNEL_CAP : 4;
+    if (exits > 2) return 4;
+    const roomy = (nx: number, nz: number) => {
+      if (!this.isWalkable(nx, y, nz)) return false;
+      let n = 0;
+      if (this.isWalkable(nx + 1, y, nz)) n++;
+      if (this.isWalkable(nx - 1, y, nz)) n++;
+      if (this.isWalkable(nx, y, nz + 1)) n++;
+      if (this.isWalkable(nx, y, nz - 1)) n++;
+      return n >= 3;
+    };
+    if (roomy(x + 1, z) || roomy(x - 1, z) || roomy(x, z + 1) || roomy(x, z - 1)) return 4;
+    return TUNNEL_CAP;
   }
 
   reservedAt(x: number, y: number, z: number): number {
