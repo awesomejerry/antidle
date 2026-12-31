@@ -1,4 +1,4 @@
-import { WORKER_LENGTH, WORKER_WIDTH } from './body';
+import { WORKER_WIDTH } from './body';
 
 /** Floor, wall, and ceiling slots inside one voxel. */
 export const SLOT_FLOOR = 0;
