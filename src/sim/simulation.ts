@@ -30,7 +30,7 @@ import {
 } from './constants';
 import { diffuse, evaporate } from './pheromone';
 import { makeRng } from './rng';
-import { chamberSlotCount, preferredSlots, slotPose, surfaceSlotCount, tunnelSlotCount } from './slots';
+import { chamberSlotCount, preferredSlots, shaftPose, shaftSlotCount, slotPose, surfaceSlotCount, tunnelSlotCount } from './slots';
 
 const DIRS: ReadonlyArray<readonly [number, number, number]> = [
   [1, 0, 0],
@@ -72,6 +72,7 @@ export interface AntState {
   /** Slot reserved in the destination cell. */
   nslot: number;
   roll: number;
+  pitch: number;
 }
 
 export interface PlaceQueenResult {
@@ -417,6 +418,7 @@ export class Simulation {
       out[o + 7] = this.tickCount >= a.emergeAt ? 1 : 0;
       out[o + 8] = a.slot;
       out[o + 9] = a.roll;
+      out[o + 10] = a.pitch;
     }
     return out;
   }
@@ -546,6 +548,7 @@ export class Simulation {
       slot: 0,
       nslot: 0,
       roll: 0,
+      pitch: 0,
     };
   }
 
@@ -669,6 +672,9 @@ export class Simulation {
     if (this.isWalkable(x, y, z + 1)) exits++;
     if (this.isWalkable(x, y, z - 1)) exits++;
     if (exits > 2) return chamberSlotCount();
+    if (!this.hasFloor(x, y, z) && (this.isWalkable(x, y + 1, z) || this.isWalkable(x, y - 1, z))) {
+      return shaftSlotCount();
+    }
     const roomy = (nx: number, nz: number) => {
       if (!this.isWalkable(nx, y, nz)) return false;
       let n = 0;
@@ -744,16 +750,25 @@ export class Simulation {
     return { x: x + 0.5, y: onFloor ? y + 0.04 : y + 0.42, z: z + 0.5 };
   }
 
+  private poseIn(x: number, y: number, z: number, slot: number, yaw: number, climbUp: boolean) {
+    const cap = this.cellCap(x, y, z);
+    if (y < this.surfaceY && cap === shaftSlotCount() && !this.hasFloor(x, y, z)) {
+      return shaftPose(x, y, z, slot, climbUp);
+    }
+    const tunnel = y < this.surfaceY && cap <= TUNNEL_CAP;
+    return slotPose(x, y, z, slot, yaw, this.hasFloor(x, y, z), tunnel);
+  }
+
   private syncPosition(ant: AntState): void {
-    const tunnelA = this.cellCap(ant.cx, ant.cy, ant.cz) <= TUNNEL_CAP && ant.cy < this.surfaceY;
-    const tunnelB = this.cellCap(ant.nx, ant.ny, ant.nz) <= TUNNEL_CAP && ant.ny < this.surfaceY;
-    const a = slotPose(ant.cx, ant.cy, ant.cz, ant.slot, ant.yaw, this.hasFloor(ant.cx, ant.cy, ant.cz), tunnelA);
-    const b = slotPose(ant.nx, ant.ny, ant.nz, ant.nslot, ant.yaw, this.hasFloor(ant.nx, ant.ny, ant.nz), tunnelB);
+    const climbUp = ant.ny >= ant.cy;
+    const a = this.poseIn(ant.cx, ant.cy, ant.cz, ant.slot, ant.yaw, climbUp);
+    const b = this.poseIn(ant.nx, ant.ny, ant.nz, ant.nslot, ant.yaw, climbUp);
     const t = Math.min(1, Math.max(0, ant.t));
     ant.x = a.x + (b.x - a.x) * t;
     ant.y = a.y + (b.y - a.y) * t;
     ant.z = a.z + (b.z - a.z) * t;
     ant.roll = a.roll + (b.roll - a.roll) * t;
+    ant.pitch = a.pitch + (b.pitch - a.pitch) * t;
   }
 
   /** Soft local separation so workers form a stream instead of one overlapping clump. */

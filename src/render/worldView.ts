@@ -119,6 +119,9 @@ interface Ghost {
   roll: number;
   fromRoll: number;
   toRoll: number;
+  pitch: number;
+  fromPitch: number;
+  toPitch: number;
 }
 
 function chunkOfOrigin(origin: number): number {
@@ -681,6 +684,9 @@ export class WorldView {
           roll: ants[i + 9] ?? 0,
           fromRoll: ants[i + 9] ?? 0,
           toRoll: ants[i + 9] ?? 0,
+          pitch: ants[i + 10] ?? 0,
+          fromPitch: ants[i + 10] ?? 0,
+          toPitch: ants[i + 10] ?? 0,
         };
         this.ghosts.set(id, ghost);
       } else {
@@ -691,12 +697,15 @@ export class WorldView {
         ghost.fromZ = jump > 2.5 ? z : pose.z;
         ghost.fromYaw = jump > 2.5 ? yaw : pose.yaw;
         ghost.fromRoll = jump > 2.5 ? (ants[i + 9] ?? 0) : pose.roll;
+        ghost.fromPitch = jump > 2.5 ? (ants[i + 10] ?? 0) : pose.pitch;
         ghost.toX = x;
         ghost.toY = y;
         ghost.toZ = z;
         ghost.toYaw = yaw;
         ghost.toRoll = ants[i + 9] ?? 0;
         ghost.roll = ghost.toRoll;
+        ghost.toPitch = ants[i + 10] ?? 0;
+        ghost.pitch = ghost.toPitch;
         ghost.carrying = ants[i + 5] > 0.5;
         ghost.reason = ants[i + 6];
         ghost.emerged = ants[i + 7] > 0.5;
@@ -1601,13 +1610,14 @@ export class WorldView {
     this.syncStencil(key, geometry);
   }
 
-  private pose(ghost: Ghost, alpha: number): { x: number; y: number; z: number; yaw: number; roll: number } {
+  private pose(ghost: Ghost, alpha: number): { x: number; y: number; z: number; yaw: number; roll: number; pitch: number } {
     return {
       x: lerp(ghost.fromX, ghost.toX, alpha),
       y: lerp(ghost.fromY, ghost.toY, alpha),
       z: lerp(ghost.fromZ, ghost.toZ, alpha),
       yaw: lerpAngle(ghost.fromYaw, ghost.toYaw, alpha),
       roll: lerp(ghost.fromRoll, ghost.toRoll, alpha),
+      pitch: lerp(ghost.fromPitch, ghost.toPitch, alpha),
     };
   }
 
@@ -1642,7 +1652,7 @@ export class WorldView {
       const moving = Math.min(1, travel / 0.07);
       const scale = this.viewScale(pose.x, pose.y, pose.z) * (followed ? 1.06 : 1) * (ghost.carrying ? 1.03 : 1);
       this.dummy.position.set(pose.x, pose.y, pose.z);
-      this.dummy.rotation.set(0, pose.yaw, 0);
+      this.dummy.rotation.set(pose.pitch, pose.yaw, 0);
       this.dummy.rotateZ(pose.roll);
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
@@ -1655,7 +1665,7 @@ export class WorldView {
         this.mouthWorld.copy(this.workerMouth).multiplyScalar(scale);
         this.mouthWorld.applyAxisAngle(this.dummy.up, pose.yaw);
         this.dummy.position.set(pose.x + this.mouthWorld.x, pose.y + this.mouthWorld.y, pose.z + this.mouthWorld.z);
-        this.dummy.rotation.set(0, pose.yaw, 0);
+        this.dummy.rotation.set(pose.pitch, pose.yaw, 0);
         this.dummy.rotateZ(pose.roll);
         this.dummy.scale.setScalar(scale);
         this.dummy.updateMatrix();

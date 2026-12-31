@@ -51,8 +51,8 @@ export const TUNNEL_CAP = 5;
 export const SURFACE_CAP = 6;
 export const LANG_KEY = 'antidle_v1_lang';
 
-/** id, x, y, z, yaw, carrying, reason, emerged, slot, roll */
-export const ANT_STRIDE = 10;
+/** id, x, y, z, yaw, carrying, reason, emerged, slot, roll, pitch */
+export const ANT_STRIDE = 11;
 
 export const Reason = {
   Wander: 0,

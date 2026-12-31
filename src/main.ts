@@ -975,6 +975,22 @@ const playtest = {
   guideHidden: () => el.guide.classList.contains('hidden'),
   guideDone: () => [el.guide1, el.guide2, el.guide3, el.guide4].map((node) => node.classList.contains('done')),
   saveNow: () => writeSaveNow(),
+  antList: () => {
+    if (!lastAnts) return [] as Array<{ id: number; x: number; y: number; z: number; slot: number; roll: number; pitch: number }>;
+    const rows = [];
+    for (let i = 0; i < lastAnts.length; i += ANT_STRIDE) {
+      rows.push({
+        id: lastAnts[i],
+        x: lastAnts[i + 1],
+        y: lastAnts[i + 2],
+        z: lastAnts[i + 3],
+        slot: lastAnts[i + 8],
+        roll: lastAnts[i + 9],
+        pitch: lastAnts[i + 10],
+      });
+    }
+    return rows;
+  },
   tunnelMax: () => {
     if (!lastAnts || !solid) return { max: 0, cell: null as null | [number, number, number] };
     const counts = new Map<string, number>();
