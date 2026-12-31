@@ -521,7 +521,7 @@ export class WorldView {
 
     this.debris = new InstancedMesh(
       new BoxGeometry(0.08, 0.06, 0.07),
-      new MeshBasicMaterial({ color: 0x6b4428 }),
+      new MeshBasicMaterial({ color: 0x6b4428, clippingPlanes: this.clipPlanes }),
       48,
     );
     this.debris.count = 0;
@@ -1389,7 +1389,9 @@ export class WorldView {
   }
 
   private touchClipping(): void {
+    const debrisMat = this.debris.material;
     const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat, this.pheroBandMat];
+    if (!Array.isArray(debrisMat)) debrisMat.needsUpdate = true;
     const previewMat = this.paintPreview.material;
     if (!Array.isArray(previewMat)) previewMat.needsUpdate = true;
     for (const material of materials) material.needsUpdate = true;
@@ -1969,14 +1971,17 @@ export class WorldView {
       const x = (index % WORLD_W) + 0.5;
       const y = Math.floor(index / WORLD_W) % WORLD_H + 0.5;
       const z = Math.floor(index / (WORLD_W * WORLD_H)) + 0.5;
+      const floorY = this.hasFloor(Math.floor(x), Math.floor(y), Math.floor(z))
+        ? Math.floor(y) + 0.04
+        : y - 0.2;
       for (let k = 0; k < 4; k++) {
         const i = this.debrisCursor % 48;
         this.debrisCursor += 1;
-        this.debrisLife[i] = 0.55;
-        this.debrisVel[i * 3] = ((i * 17) % 10) / 10 - 0.5;
-        this.debrisVel[i * 3 + 1] = 0.8 + ((i * 13) % 7) / 10;
-        this.debrisVel[i * 3 + 2] = ((i * 11) % 10) / 10 - 0.5;
-        this.dummy.position.set(x, y, z);
+        this.debrisLife[i] = 0.45;
+        this.debrisVel[i * 3] = 0;
+        this.debrisVel[i * 3 + 1] = 0;
+        this.debrisVel[i * 3 + 2] = 0;
+        this.dummy.position.set(x + (k - 1.5) * 0.08, floorY, z + ((k % 2) - 0.5) * 0.08);
         this.dummy.rotation.set(0.2 * k, 0.4 * i, 0.1);
         this.dummy.scale.setScalar(1);
         this.dummy.updateMatrix();
@@ -2001,10 +2006,6 @@ export class WorldView {
       this.debrisLife[i] -= dt;
       this.debris.getMatrixAt(i, this.dummy.matrix);
       this.dummy.position.setFromMatrixPosition(this.dummy.matrix);
-      this.dummy.position.x += this.debrisVel[i * 3] * dt;
-      this.dummy.position.y += this.debrisVel[i * 3 + 1] * dt;
-      this.dummy.position.z += this.debrisVel[i * 3 + 2] * dt;
-      this.debrisVel[i * 3 + 1] -= 6 * dt;
       this.dummy.scale.setScalar(Math.max(0.05, this.debrisLife[i] * 1.6));
       this.dummy.updateMatrix();
       this.debris.setMatrixAt(i, this.dummy.matrix);
