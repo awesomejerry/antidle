@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { BODY_GAP_MIN } from './body';
 import { SIM_HZ, SURFACE_Y, WORLD_D, WORLD_H, WORLD_W } from './constants';
 import { Simulation } from './simulation';
 
@@ -29,6 +30,15 @@ describe('tunnel slots', () => {
     const sim = nest(21);
     for (let tick = 0; tick < SIM_HZ * 180; tick++) sim.tick();
     expect(sim.foodCollected).toBeGreaterThanOrEqual(230);
+  });
+
+  it('keeps worker bodies apart and inside the cavity', () => {
+    const sim = nest(21);
+    for (let tick = 0; tick < 400; tick++) {
+      sim.tick();
+      expect(sim.minBodyGap()).toBeGreaterThanOrEqual(BODY_GAP_MIN);
+      expect(sim.bodyOutsideCavity()).toBe(false);
+    }
   });
 
   it('widens the entrance shaft on its own', () => {

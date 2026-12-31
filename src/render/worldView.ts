@@ -1624,6 +1624,7 @@ export class WorldView {
   }
 
   private viewScale(x: number, y: number, z: number): number {
+    if (y < SURFACE_Y) return 1;
     if (this.followId !== null) return 1.32;
     const dist = Math.hypot(this.camera.position.x - x, this.camera.position.y - y, this.camera.position.z - z);
     if (this.pilot) {
