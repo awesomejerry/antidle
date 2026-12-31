@@ -590,34 +590,52 @@ export class Simulation {
 
   /** Soft local separation so workers form a stream instead of one overlapping clump. */
   private separateAnts(): void {
-    const minDist = 0.145;
-    for (let iter = 0; iter < 7; iter++) {
+    const minDist = 0.26;
+    const bucket = 0.52;
+    for (let iter = 0; iter < 4; iter++) {
+      const bins = new Map<string, number[]>();
+      for (let i = 0; i < this.ants.length; i++) {
+        const ant = this.ants[i];
+        const key = `${Math.floor(ant.x / bucket)},${Math.floor(ant.z / bucket)},${Math.floor(ant.y * 2)}`;
+        const list = bins.get(key);
+        if (list) list.push(i);
+        else bins.set(key, [i]);
+      }
       for (let i = 0; i < this.ants.length; i++) {
         const a = this.ants[i];
-        for (let j = i + 1; j < this.ants.length; j++) {
-          const b = this.ants[j];
-          const dx = b.x - a.x;
-          const dz = b.z - a.z;
-          const dy = b.y - a.y;
-          if (Math.abs(dy) > 0.28) continue;
-          let dist = Math.hypot(dx, dz);
-          if (dist < 1e-5) {
-            const push = 0.05;
-            const ang = (a.id + 1) * 1.7 + iter;
-            a.x -= Math.cos(ang) * push;
-            a.z -= Math.sin(ang) * push;
-            b.x += Math.cos(ang) * push;
-            b.z += Math.sin(ang) * push;
-            continue;
+        const bx = Math.floor(a.x / bucket);
+        const bz = Math.floor(a.z / bucket);
+        const by = Math.floor(a.y * 2);
+        for (let ox = -1; ox <= 1; ox++) {
+          for (let oz = -1; oz <= 1; oz++) {
+            const near = bins.get(`${bx + ox},${bz + oz},${by}`);
+            if (!near) continue;
+            for (const j of near) {
+              if (j <= i) continue;
+              const b = this.ants[j];
+              const dx = b.x - a.x;
+              const dz = b.z - a.z;
+              if (Math.abs(b.y - a.y) > 0.28) continue;
+              let dist = Math.hypot(dx, dz);
+              if (dist < 1e-5) {
+                const push = 0.06;
+                const ang = (a.id + 1) * 1.7 + iter;
+                a.x -= Math.cos(ang) * push;
+                a.z -= Math.sin(ang) * push;
+                b.x += Math.cos(ang) * push;
+                b.z += Math.sin(ang) * push;
+                continue;
+              }
+              if (dist >= minDist) continue;
+              const push = (minDist - dist) * 0.48;
+              const nx = dx / dist;
+              const nz = dz / dist;
+              a.x -= nx * push;
+              a.z -= nz * push;
+              b.x += nx * push;
+              b.z += nz * push;
+            }
           }
-          if (dist >= minDist) continue;
-          const push = (minDist - dist) * 0.52;
-          const nx = dx / dist;
-          const nz = dz / dist;
-          a.x -= nx * push;
-          a.z -= nz * push;
-          b.x += nx * push;
-          b.z += nz * push;
         }
       }
     }
@@ -697,10 +715,10 @@ export class Simulation {
       let w = 1;
       if (x === ant.px && y === ant.py && z === ant.pz) w = 0.08;
       const occ = this.crowdAt(x, y, z);
-      if (occ >= 1) w *= 0.62;
-      if (occ >= 2) w *= 0.42;
-      if (occ >= 3) w *= 0.28;
-      if (occ >= 5) w *= 0.18;
+      if (occ >= 1) w *= 0.55;
+      if (occ >= 2) w *= 0.28;
+      if (occ >= 3) w *= 0.12;
+      if (occ >= 4) w *= 0.04;
       if (ant.carrying) {
         if (this.hasFloor(x, y, z)) w *= 2.4;
         else w *= 0.4;
