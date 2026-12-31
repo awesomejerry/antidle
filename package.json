@@ -1,12 +1,23 @@
 {
   "name": "antidle",
-  "version": "1.0.0",
-  "description": "Ant Idle Game",
+  "version": "2.0.0-poc1",
+  "private": true,
+  "type": "module",
+  "description": "AntIdle PoC-1: a 3D ant-colony scene with digging, pheromone trails, and foragers.",
   "scripts": {
-    "test": "playwright test",
-    "test:unit": "playwright test tests/unit/"
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
   },
   "devDependencies": {
-    "@playwright/test": "^1.40.0"
+    "@types/three": "^0.170.0",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.3",
+    "vitest": "^2.1.8"
   }
 }
