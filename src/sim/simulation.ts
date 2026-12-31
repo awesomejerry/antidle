@@ -119,6 +119,8 @@ export class Simulation {
   private readonly rng: () => number;
   private readonly walk: Uint8Array;
   private readonly home: Int16Array;
+  private readonly exit: Int16Array;
+  private forageLeash = FORAGE_LEASH;
   private readonly crowd: Uint8Array;
   private readonly reserved: Uint8Array;
   private phero: Float32Array;
@@ -139,6 +141,7 @@ export class Simulation {
     this.solid = new Uint8Array(n);
     this.walk = new Uint8Array(n);
     this.home = new Int16Array(n);
+    this.exit = new Int16Array(n);
     this.crowd = new Uint8Array(n);
     this.reserved = new Uint8Array(n);
     this.phero = new Float32Array(n);
@@ -254,6 +257,12 @@ export class Simulation {
   refresh(): void {
     this.rebuildWalk();
     this.recomputeHome();
+    this.recomputeExit();
+  }
+
+  exitDist(x: number, y: number, z: number): number {
+    if (!this.inBounds(x, y, z)) return -1;
+    return this.exit[this.index(x, y, z)];
   }
 
   /**
@@ -522,6 +531,46 @@ export class Simulation {
         qz.push(nz);
       }
     }
+    const foodHome = this.homeDist(this.food.x, this.food.y, this.food.z);
+    this.forageLeash = Math.max(FORAGE_LEASH, foodHome + 1);
+  }
+
+  /** Distance through open cells to the nearest surface opening. */
+  private recomputeExit(): void {
+    this.exit.fill(-1);
+    const qx: number[] = [];
+    const qy: number[] = [];
+    const qz: number[] = [];
+    for (let z = 0; z < this.d; z++) {
+      for (let x = 0; x < this.w; x++) {
+        const y = this.surfaceY - 1;
+        if (!this.isWalkable(x, y, z) || !this.isWalkable(x, this.surfaceY, z)) continue;
+        this.exit[this.index(x, y, z)] = 0;
+        qx.push(x);
+        qy.push(y);
+        qz.push(z);
+      }
+    }
+    let head = 0;
+    while (head < qx.length) {
+      const cx = qx[head];
+      const cy = qy[head];
+      const cz = qz[head];
+      head++;
+      const base = this.exit[this.index(cx, cy, cz)];
+      for (const [dx, dy, dz] of DIRS) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        const nz = cz + dz;
+        if (ny >= this.surfaceY || !this.isWalkable(nx, ny, nz)) continue;
+        const ni = this.index(nx, ny, nz);
+        if (this.exit[ni] !== -1) continue;
+        this.exit[ni] = base + 1;
+        qx.push(nx);
+        qy.push(ny);
+        qz.push(nz);
+      }
+    }
   }
 
   private makeAnt(id: number, x: number, y: number, z: number): AntState {
@@ -643,7 +692,7 @@ export class Simulation {
       let spot: { x: number; y: number; z: number } | null = null;
       for (const candidate of spots) {
         const probe = this.makeAnt(-1, candidate.x, candidate.y, candidate.z);
-        if (this.freeSlot(candidate.x, candidate.y, candidate.z, probe) >= 0) {
+        if (this.laneSlot(candidate.x, candidate.y, candidate.z, probe) >= 0) {
           spot = candidate;
           break;
         }
@@ -653,7 +702,7 @@ export class Simulation {
       const ant = this.makeAnt(id, spot.x, spot.y, spot.z);
       ant.t = 0;
       ant.emergeAt = this.tickCount + Math.floor(id / 2) * 3;
-      const slot = this.freeSlot(spot.x, spot.y, spot.z, ant);
+      const slot = this.laneSlot(spot.x, spot.y, spot.z, ant);
       if (slot < 0) break;
       ant.slot = slot;
       ant.nslot = ant.slot;
@@ -705,6 +754,9 @@ export class Simulation {
         const sx = x + dx;
         const sz = z + dz;
         if (!this.isWalkable(sx, y, sz) || !this.hasFloor(sx, y, sz)) continue;
+        // Keep the entrance corridor clear. A waiting worker in a one-wide
+        // mouth occupies the only outbound slots and stalls the colony.
+        if (this.narrowPassage(sx, y, sz)) continue;
         spots.push({ x: sx, y, z: sz });
       }
     }
@@ -775,6 +827,72 @@ export class Simulation {
       if (!this.slotTaken(x, y, z, slot, ant)) return slot;
     }
     return -1;
+  }
+
+  private horizontalExits(x: number, y: number, z: number): number {
+    let exits = 0;
+    if (this.isWalkable(x + 1, y, z)) exits++;
+    if (this.isWalkable(x - 1, y, z)) exits++;
+    if (this.isWalkable(x, y, z + 1)) exits++;
+    if (this.isWalkable(x, y, z - 1)) exits++;
+    return exits;
+  }
+
+  /** One-wide corridors, shaft bottoms, and mouths still need opposite lanes. */
+  private narrowPassage(x: number, y: number, z: number): boolean {
+    if (y >= this.surfaceY) return false;
+    const kind = this.cellKind(x, y, z);
+    if (kind === 'tunnel' || kind === 'shaft') return true;
+    // A widened shaft foot is labeled a chamber, but it is still the climb.
+    if (
+      !this.hasFloor(x, y, z) &&
+      this.horizontalExits(x, y, z) >= 2 &&
+      (this.isWalkable(x, y + 1, z) || this.isWalkable(x, y - 1, z))
+    ) {
+      return true;
+    }
+    if (this.horizontalExits(x, y, z) > 2) return false;
+    // Shaft foot sits under the first climb cell and is labeled a chamber.
+    if (!this.hasFloor(x, y, z) && this.hasFloor(x, y - 1, z)) return true;
+    if (!this.hasFloor(x, y, z)) return false;
+    // Chamber corners touch two roomy cells. A corridor mouth touches one.
+    let roomyNeighbors = 0;
+    const roomy = (nx: number, nz: number) => {
+      if (!this.isWalkable(nx, y, nz)) return false;
+      return this.horizontalExits(nx, y, nz) >= 3;
+    };
+    if (roomy(x + 1, z)) roomyNeighbors++;
+    if (roomy(x - 1, z)) roomyNeighbors++;
+    if (roomy(x, z + 1)) roomyNeighbors++;
+    if (roomy(x, z - 1)) roomyNeighbors++;
+    return roomyNeighbors <= 1;
+  }
+
+  /** In a narrow passage, each direction keeps its own slots so counterflow can pass. */
+  laneSlot(x: number, y: number, z: number, ant: AntState): number {
+    if (!this.narrowPassage(x, y, z)) return this.freeSlot(x, y, z, ant);
+    const count = this.cellCap(x, y, z);
+    const first = ant.carrying ? 1 : 0;
+    for (let slot = first; slot < count; slot += 2) {
+      if (!this.slotTaken(x, y, z, slot, ant)) return slot;
+    }
+    return -1;
+  }
+
+  /** After pickup or delivery, move onto this direction's lane when a slot is free. */
+  private relane(ant: AntState): void {
+    if (!this.narrowPassage(ant.cx, ant.cy, ant.cz)) return;
+    const wantOdd = ant.carrying;
+    if ((ant.slot % 2 === 1) === wantOdd) return;
+    const count = this.cellCap(ant.cx, ant.cy, ant.cz);
+    const first = wantOdd ? 1 : 0;
+    for (let slot = first; slot < count; slot += 2) {
+      if (!this.slotTaken(ant.cx, ant.cy, ant.cz, slot, ant)) {
+        ant.slot = slot;
+        ant.nslot = slot;
+        return;
+      }
+    }
   }
 
   sharedSlot(): boolean {
@@ -999,7 +1117,14 @@ export class Simulation {
       // single food pheromone forms a gradient that points toward the food.
       this.deposit(ant.cx, ant.cy, ant.cz, this.trailAmount(ant.cx, ant.cy, ant.cz));
       const dist = this.homeDist(ant.cx, ant.cy, ant.cz);
-      if (dist >= 0 && dist <= HOME_DELIVER_DIST) {
+      // Deliver on a chamber floor. Corridors and shaft feet stay passages, so a
+      // carrier does not turn outbound while still blocking the inbound lane.
+      if (
+        dist >= 0 &&
+        dist <= HOME_DELIVER_DIST &&
+        this.hasFloor(ant.cx, ant.cy, ant.cz) &&
+        !this.narrowPassage(ant.cx, ant.cy, ant.cz)
+      ) {
         ant.carrying = false;
         this.foodCollected += 1;
         if (ant.carryingFar) this.farFoodCollected += 1;
@@ -1013,6 +1138,7 @@ export class Simulation {
         this.deposit(ant.cx, ant.cy, ant.cz, this.trailAmount(ant.cx, ant.cy, ant.cz) * 1.6);
       }
     }
+    this.relane(ant);
     this.chooseNext(ant);
   }
 
@@ -1028,6 +1154,7 @@ export class Simulation {
   }
 
   private chooseNext(ant: AntState): void {
+    this.relane(ant);
     const options: Array<{
       x: number;
       y: number;
@@ -1052,7 +1179,7 @@ export class Simulation {
       if (!this.isWalkable(x, y, z)) continue;
       if (!(x === ant.cx && y === ant.cy && z === ant.cz)) {
         this.slotChecks++;
-        if (this.freeSlot(x, y, z, ant) < 0) {
+        if (this.laneSlot(x, y, z, ant) < 0) {
           this.slotBlocked++;
           continue;
         }
@@ -1083,7 +1210,7 @@ export class Simulation {
           // into a wide field of deposits.
           w *= 1 + this.pheromoneAt(x, y, z) * 2.4;
         } else if (d1 === d0) w *= 0.45;
-        else if (d1 === d0 + 1) w *= 0.16;
+        else if (d1 === d0 + 1) w *= ant.cy < this.surfaceY ? 0.04 : 0.16;
         else w *= 0.02;
       } else {
         if (hereP < 0.55 && ant.cy < this.surfaceY && dy > 0) w *= 7;
@@ -1101,8 +1228,16 @@ export class Simulation {
         if (onTrail && d0 >= 0 && d1 >= 0) {
           if (d1 > d0) w *= 2.4;
           else if (d1 < d0) w *= 0.42;
-        } else if (!onTrail && d0 >= FORAGE_LEASH && d1 > d0) {
+        } else if (!onTrail && d0 >= this.forageLeash && d1 > d0) {
           w *= 0.08;
+        }
+        if (ant.cy < this.surfaceY) {
+          const e0 = this.exitDist(ant.cx, ant.cy, ant.cz);
+          const e1 = this.exitDist(x, y, z);
+          if (e0 >= 0 && e1 >= 0) {
+            if (e1 < e0) w *= 5;
+            else if (e1 > e0) w *= 0.22;
+          }
         }
         if (hereP < 0.55) {
           if (dy > 0) w *= 1.85;
@@ -1113,6 +1248,32 @@ export class Simulation {
         }
       }
       options.push({ x, y, z, dx, dy, dz, w });
+    }
+
+    if (ant.cy < this.surfaceY && options.length > 0) {
+      if (ant.carrying) {
+        const d0 = this.homeDist(ant.cx, ant.cy, ant.cz);
+        const downhill = options.filter((option) => {
+          const d1 = this.homeDist(option.x, option.y, option.z);
+          return d0 >= 0 && d1 >= 0 && d1 < d0;
+        });
+        if (downhill.length > 0) {
+          options.length = 0;
+          options.push(...downhill);
+        }
+      }
+    }
+    if (!ant.carrying && ant.cy < this.surfaceY && options.length > 0) {
+      const e0 = this.exitDist(ant.cx, ant.cy, ant.cz);
+      const towardExit = options.filter((option) => {
+        if (option.y >= this.surfaceY) return e0 === 0;
+        const e1 = this.exitDist(option.x, option.y, option.z);
+        return e0 >= 0 && e1 >= 0 && e1 < e0;
+      });
+      if (towardExit.length > 0) {
+        options.length = 0;
+        options.push(...towardExit);
+      }
     }
 
     this.moveDecisions++;
@@ -1142,7 +1303,7 @@ export class Simulation {
     ant.ny = pick.y;
     ant.nz = pick.z;
     if (pick.x !== ant.cx || pick.y !== ant.cy || pick.z !== ant.cz) {
-      const slot = this.freeSlot(pick.x, pick.y, pick.z, ant);
+      const slot = this.laneSlot(pick.x, pick.y, pick.z, ant);
       ant.nslot = slot < 0 ? ant.slot : slot;
       // The worker still occupies the old cell until it arrives, so only the
       // destination is reserved now. The old cell is released on arrival.
