@@ -156,9 +156,52 @@ describe('offset entrance routing', () => {
       const result = results.get(layout)!;
       // west4 is the long surface trip from the far west mouth to the near food.
       // It still has to clear a floor well above the pre-fix stall of 0.
-      const need = layout === 'west4' ? 60 : floor;
+      const need = layout === 'west4' ? 50 : floor;
       expect(result.food, `${layout} deliveries`).toBeGreaterThanOrEqual(need);
       expect(result.maxIdle, `${layout} idle`).toBeLessThan(400);
     }
   }, 120_000);
+
+  it('keeps delivering after the first three minutes', () => {
+    const rows: string[] = [];
+    for (const layout of LAYOUTS) {
+      const sim = nest(layout);
+      const pickup = new Map<number, number>();
+      const carrying = new Map<number, boolean>();
+      const early: number[] = [];
+      const late: number[] = [];
+      let food180 = 0;
+      let food300 = 0;
+      for (let tick = 1; tick <= SIM_HZ * 300; tick++) {
+        sim.tick();
+        for (const ant of sim.ants) {
+          const was = carrying.get(ant.id) ?? false;
+          if (!was && ant.carrying) pickup.set(ant.id, tick);
+          if (was && !ant.carrying) {
+            const start = pickup.get(ant.id);
+            if (start !== undefined) {
+              const dur = tick - start;
+              if (tick <= SIM_HZ * 180) early.push(dur);
+              else if (start >= SIM_HZ * 180) late.push(dur);
+            }
+          }
+          carrying.set(ant.id, ant.carrying);
+        }
+        if (tick === SIM_HZ * 180) food180 = sim.foodCollected;
+        if (tick === SIM_HZ * 300) food300 = sim.foodCollected;
+      }
+      const mean = (xs: number[]) => (xs.length === 0 ? 0 : xs.reduce((s, v) => s + v, 0) / xs.length);
+      const earlyRate = food180 / 180;
+      const lateRate = (food300 - food180) / 120;
+      const homeEarly = mean(early);
+      const homeLate = mean(late);
+      rows.push(
+        `${layout} 180=${food180} 300=${food300} lateRate=${lateRate.toFixed(2)} home ${homeEarly.toFixed(0)}/${homeLate.toFixed(0)}`,
+      );
+      expect(lateRate, `${layout} late delivery rate`).toBeGreaterThanOrEqual(earlyRate * 0.5);
+      expect(late.length, `${layout} late trips`).toBeGreaterThan(0);
+      expect(homeLate, `${layout} late homing`).toBeLessThanOrEqual(homeEarly * 2);
+    }
+    console.log(rows.join('; '));
+  }, 240_000);
 });

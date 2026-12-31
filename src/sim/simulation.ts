@@ -846,7 +846,7 @@ export class Simulation {
     // A widened shaft foot is labeled a chamber, but it is still the climb.
     if (
       !this.hasFloor(x, y, z) &&
-      this.horizontalExits(x, y, z) >= 1 &&
+      this.horizontalExits(x, y, z) >= 2 &&
       (this.isWalkable(x, y + 1, z) || this.isWalkable(x, y - 1, z))
     ) {
       return true;
