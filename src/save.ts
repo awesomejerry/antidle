@@ -8,7 +8,7 @@ import {
   WORLD_W,
 } from './sim/constants';
 
-export interface SaveV2 {
+export interface SaveV3 {
   version: typeof SAVE_VERSION;
   seed: number;
   w: number;
@@ -19,10 +19,17 @@ export interface SaveV2 {
   queen: [number, number, number] | null;
   foodCollected: number;
   farFoodCollected: number;
+  tick: number;
+  paintSupply: number;
+  dugOnce: boolean;
+  paintedOnce: boolean;
+  sawOverview: boolean;
+  pheroIndex: number[];
+  pheroValue: number[];
+  pheroPainted: number[];
 }
 
-/** @deprecated Use SaveV2. Kept so older call sites can name the save shape. */
-export type SaveV1 = SaveV2;
+export type SaveV2 = SaveV3;
 
 interface SaveDisk {
   version?: number;
@@ -35,6 +42,14 @@ interface SaveDisk {
   queen?: unknown;
   foodCollected?: unknown;
   farFoodCollected?: unknown;
+  tick?: unknown;
+  paintSupply?: unknown;
+  dugOnce?: unknown;
+  paintedOnce?: unknown;
+  sawOverview?: unknown;
+  pheroIndex?: unknown;
+  pheroValue?: unknown;
+  pheroPainted?: unknown;
 }
 
 function queenOf(value: unknown): [number, number, number] | null | undefined {
@@ -45,25 +60,30 @@ function queenOf(value: unknown): [number, number, number] | null | undefined {
   return undefined;
 }
 
-/** Accept version 1 saves and fill the food counts they never stored. */
-export function migrateSave(data: SaveDisk): SaveV2 | null {
-  if (data.version !== 1 && data.version !== SAVE_VERSION) return null;
+function countOf(value: unknown): number {
+  return typeof value === 'number' && Number.isFinite(value) ? Math.max(0, value) : 0;
+}
+
+function numbers(value: unknown): number[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((n) => typeof n === 'number' && Number.isFinite(n));
+}
+
+/** Load version 1 and 2 saves, filling fields those versions never stored. */
+export function migrateSave(data: SaveDisk): SaveV3 | null {
+  if (data.version !== 1 && data.version !== 2 && data.version !== SAVE_VERSION) return null;
   if (data.w !== WORLD_W || data.h !== WORLD_H || data.d !== WORLD_D || data.surfaceY !== SURFACE_Y) {
     return null;
   }
   if (typeof data.seed !== 'number' || !Array.isArray(data.dug)) return null;
   const queen = queenOf(data.queen);
   if (queen === undefined) return null;
-  const foodCollected =
-    data.version === 1 ? 0 : typeof data.foodCollected === 'number' && Number.isFinite(data.foodCollected)
-      ? Math.max(0, Math.floor(data.foodCollected))
-      : 0;
-  const farFoodCollected =
-    data.version === 1
-      ? 0
-      : typeof data.farFoodCollected === 'number' && Number.isFinite(data.farFoodCollected)
-        ? Math.max(0, Math.floor(data.farFoodCollected))
-        : 0;
+  const foodCollected = data.version === 1 ? 0 : Math.floor(countOf(data.foodCollected));
+  const farFoodCollected = data.version === 1 ? 0 : Math.floor(countOf(data.farFoodCollected));
+  const pheroIndex = data.version === SAVE_VERSION ? numbers(data.pheroIndex).map((n) => Math.floor(n)) : [];
+  const pheroValue = data.version === SAVE_VERSION ? numbers(data.pheroValue) : [];
+  const pheroPainted = data.version === SAVE_VERSION ? numbers(data.pheroPainted) : [];
+  const n = Math.min(pheroIndex.length, pheroValue.length, pheroPainted.length);
   return {
     version: SAVE_VERSION,
     seed: data.seed >>> 0,
@@ -71,14 +91,22 @@ export function migrateSave(data: SaveDisk): SaveV2 | null {
     h: WORLD_H,
     d: WORLD_D,
     surfaceY: SURFACE_Y,
-    dug: data.dug.filter((n) => Number.isInteger(n)),
+    dug: data.dug.filter((v) => Number.isInteger(v)),
     queen,
     foodCollected,
     farFoodCollected: Math.min(foodCollected, farFoodCollected),
+    tick: data.version === SAVE_VERSION ? Math.floor(countOf(data.tick)) : 0,
+    paintSupply: data.version === SAVE_VERSION ? countOf(data.paintSupply) : 120,
+    dugOnce: data.version === SAVE_VERSION ? data.dugOnce === true : data.dug.length > 0 || queen !== null,
+    paintedOnce: data.version === SAVE_VERSION ? data.paintedOnce === true : false,
+    sawOverview: data.version === SAVE_VERSION ? data.sawOverview === true : false,
+    pheroIndex: pheroIndex.slice(0, n),
+    pheroValue: pheroValue.slice(0, n),
+    pheroPainted: pheroPainted.slice(0, n),
   };
 }
 
-export function loadSave(): SaveV2 | null {
+export function loadSave(): SaveV3 | null {
   try {
     const raw = localStorage.getItem(SAVE_KEY);
     if (!raw) return null;
@@ -88,7 +116,7 @@ export function loadSave(): SaveV2 | null {
   }
 }
 
-export function writeSave(save: SaveV2): void {
+export function writeSave(save: SaveV3): void {
   localStorage.setItem(SAVE_KEY, JSON.stringify(save));
 }
 

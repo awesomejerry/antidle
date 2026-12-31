@@ -44,7 +44,11 @@ export const PAINT_REFILL_BASE = 6;
 export const PAINT_REFILL_PER_WORKER = 0.05;
 
 export const SAVE_KEY = 'antidle_v1';
-export const SAVE_VERSION = 2;
+export const SAVE_VERSION = 3;
+/** Max workers in one underground cell. Two fits a one-cell tunnel without stacking. */
+export const TUNNEL_CAP = 2;
+/** Surface cells are open, so a slightly higher cap still lets the entrance flow. */
+export const SURFACE_CAP = 4;
 export const LANG_KEY = 'antidle_v1_lang';
 
 /** id, x, y, z, yaw, carrying, reason, unused */
