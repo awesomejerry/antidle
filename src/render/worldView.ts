@@ -11,6 +11,7 @@ import {
   CircleGeometry,
   Color,
   CylinderGeometry,
+  DataTexture,
   DecrementWrapStencilOp,
   DirectionalLight,
   DoubleSide,
@@ -19,8 +20,11 @@ import {
   Group,
   IncrementWrapStencilOp,
   RingGeometry,
+  ClampToEdgeWrapping,
   Fog,
   HemisphereLight,
+  LinearFilter,
+  RGBAFormat,
   InstancedBufferAttribute,
   InstancedMesh,
   LineBasicMaterial,
@@ -42,6 +46,7 @@ import {
   Scene,
   SphereGeometry,
   SRGBColorSpace,
+  UnsignedByteType,
   Vector2,
   Vector3,
   WebGLRenderer,
@@ -68,6 +73,7 @@ import {
   WORLD_D,
   WORLD_H,
   WORLD_W,
+  PHERO_CAP,
   farFoodCell,
   foodCell,
 } from '../sim/constants';
@@ -185,6 +191,11 @@ export class WorldView {
   private readonly soilMat: MeshStandardMaterial;
   private readonly antMat: AntMaterial;
   private readonly pheroMat: MeshBasicMaterial;
+  private readonly pheroBandMat: MeshBasicMaterial;
+  private readonly pheroBand: Mesh;
+  private readonly pheroTexData: Uint8Array<ArrayBuffer>;
+  private readonly pheroBlurData: Uint8Array<ArrayBuffer>;
+  private readonly pheroTex: DataTexture;
   private readonly queenMat: AntMaterial;
   private readonly foodMat: MeshStandardMaterial;
   private readonly clipPlanes: Plane[] = [];
@@ -317,7 +328,7 @@ export class WorldView {
       map: makeScentTexture(),
       color: 0xffffff,
       transparent: true,
-      opacity: 0.28,
+      opacity: 0.42,
       depthWrite: false,
       blending: AdditiveBlending,
       toneMapped: false,
@@ -327,6 +338,33 @@ export class WorldView {
       polygonOffsetFactor: -8,
       polygonOffsetUnits: -8,
     });
+    this.pheroTexData = new Uint8Array(new ArrayBuffer(WORLD_W * WORLD_D * 4));
+    this.pheroBlurData = new Uint8Array(new ArrayBuffer(WORLD_W * WORLD_D * 4));
+    this.pheroTex = new DataTexture(this.pheroBlurData, WORLD_W, WORLD_D, RGBAFormat, UnsignedByteType);
+    this.pheroTex.magFilter = LinearFilter;
+    this.pheroTex.minFilter = LinearFilter;
+    this.pheroTex.wrapS = ClampToEdgeWrapping;
+    this.pheroTex.wrapT = ClampToEdgeWrapping;
+    this.pheroTex.needsUpdate = true;
+    this.pheroBandMat = new MeshBasicMaterial({
+      map: this.pheroTex,
+      transparent: true,
+      depthWrite: false,
+      side: DoubleSide,
+      clippingPlanes: this.clipPlanes,
+      polygonOffset: true,
+      polygonOffsetFactor: -6,
+      polygonOffsetUnits: -6,
+      toneMapped: false,
+    });
+    this.pheroBand = new Mesh(new PlaneGeometry(WORLD_W, WORLD_D), this.pheroBandMat);
+    this.pheroBand.rotation.x = -Math.PI / 2;
+    this.pheroBand.position.set(WORLD_W / 2, SURFACE_Y + 0.05, WORLD_D / 2);
+    // PlaneGeometry UV y runs opposite world z after the X rotation.
+    this.pheroTex.flipY = true;
+    this.pheroBand.renderOrder = 3;
+    this.pheroBand.frustumCulled = false;
+    this.scene.add(this.pheroBand);
 
     this.addLights();
     this.addGround();
@@ -367,7 +405,7 @@ export class WorldView {
     this.foodMesh.frustumCulled = false;
     this.scene.add(this.foodMesh);
 
-    const splat = new PlaneGeometry(1, 1);
+    const splat = new CircleGeometry(0.72, 18);
     this.pheroMesh = new InstancedMesh(splat, this.pheroMat, PHERO_MAX);
     this.pheroMesh.count = 0;
     this.pheroMesh.instanceColor = new InstancedBufferAttribute(new Float32Array(PHERO_MAX * 3), 3);
@@ -662,7 +700,9 @@ export class WorldView {
   setSmell(on: boolean): void {
     if (this.smell === on) return;
     this.smell = on;
-    this.pheroMat.opacity = on ? 0.58 : 0.4;
+    this.pheroMat.opacity = on ? 0.7 : 0.42;
+    this.pheroBandMat.opacity = on ? 1 : 0.92;
+    this.pheroDirty = true;
     this.soilMat.color.set(on ? 0xc8c0b8 : 0xffffff);
     this.antMat.emissive.set(on ? 0x6a3018 : 0x1c0c08);
     this.antMat.emissiveIntensity = on ? 0.42 : 0.12;
@@ -1295,13 +1335,16 @@ export class WorldView {
       }),
     );
     pole.position.copy(groupOrigin).add(new Vector3(0, 0.95, 0));
-    const light = new PointLight(0xffb060, 1.35, 10, 2);
-    light.position.copy(groupOrigin).add(new Vector3(0, 0.8, 0));
-    this.scene.add(berry, berry2, leaf, pole, ring, light);
+    this.scene.add(berry, berry2, leaf, pole, ring);
+    if (berryColor === 0xc4372e) {
+      const light = new PointLight(0xffb060, 1.35, 10, 2);
+      light.position.copy(groupOrigin).add(new Vector3(0, 0.8, 0));
+      this.scene.add(light);
+    }
   }
 
   private touchClipping(): void {
-    const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat];
+    const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat, this.pheroBandMat];
     const previewMat = this.paintPreview.material;
     if (!Array.isArray(previewMat)) previewMat.needsUpdate = true;
     for (const material of materials) material.needsUpdate = true;
@@ -1571,20 +1614,69 @@ export class WorldView {
     return null;
   }
 
+  /** Soften the 32×32 scent grid so a one-cell trail reads as a band, not cell scallops. */
+  private blurPheromoneTexture(): void {
+    const src = this.pheroTexData;
+    const dst = this.pheroBlurData;
+    for (let z = 0; z < WORLD_D; z++) {
+      for (let x = 0; x < WORLD_W; x++) {
+        let ant = 0;
+        let painted = 0;
+        let weight = 0;
+        for (let dz = -1; dz <= 1; dz++) {
+          for (let dx = -1; dx <= 1; dx++) {
+            const nx = x + dx;
+            const nz = z + dz;
+            if (nx < 0 || nz < 0 || nx >= WORLD_W || nz >= WORLD_D) continue;
+            const w = dx === 0 && dz === 0 ? 6 : dx === 0 || dz === 0 ? 2 : 1;
+            const o = (nx + nz * WORLD_W) * 4;
+            ant += src[o] * w;
+            painted += src[o + 1] * w;
+            weight += w;
+          }
+        }
+        const o = (x + z * WORLD_W) * 4;
+        const antN = ant / weight / 255;
+        const paintN = painted / weight / 255;
+        const total = antN + paintN;
+        const mixPaint = total <= 0.001 ? 0 : paintN / total;
+        const hueMix = mixPaint < 0.18 ? 0 : mixPaint > 0.62 ? 1 : (mixPaint - 0.18) / 0.44;
+        const glow = Math.min(0.78, total * (this.smell ? 1.2 : 0.95));
+        const floor = this.smell ? 0.04 : 0.015;
+        const alpha = total < floor ? 0 : Math.min(1, (total - floor) / 0.16) * (this.smell ? 0.8 : 0.64);
+        dst[o] = Math.round((0.28 + (1.0 - 0.28) * hueMix) * glow * 255);
+        dst[o + 1] = Math.round((0.95 + (0.52 - 0.95) * hueMix) * glow * 255);
+        dst[o + 2] = Math.round((0.32 + (0.08 - 0.32) * hueMix) * glow * 255);
+        dst[o + 3] = Math.round(alpha * 255);
+      }
+    }
+  }
+
   private writePheromone(): void {
-    const threshold = this.smell ? 0.55 : 1.2;
-    const boost = this.smell ? 1.08 : 1;
+    const threshold = this.smell ? 0.45 : 1.0;
+    const boost = this.smell ? 1.12 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
+    this.pheroTexData.fill(0);
     const field = new Map<number, { value: number; painted: number }>();
     for (let i = 0; i < count; i++) {
       const value = this.pheroValue[i];
       if (value < threshold) continue;
-      field.set(this.pheroIndex[i], {
-        value,
-        painted: i < this.pheroPainted.length ? this.pheroPainted[i] : 0,
-      });
+      const painted = i < this.pheroPainted.length ? this.pheroPainted[i] : 0;
+      field.set(this.pheroIndex[i], { value, painted });
+      const index = this.pheroIndex[i];
+      const x = index % WORLD_W;
+      const y = Math.floor(index / WORLD_W) % WORLD_H;
+      const z = Math.floor(index / (WORLD_W * WORLD_H));
+      if (y !== SURFACE_Y) continue;
+      const ant = Math.max(0, value - painted);
+      const o = (x + z * WORLD_W) * 4;
+      this.pheroTexData[o] = Math.min(255, Math.round((ant / PHERO_CAP) * 255));
+      this.pheroTexData[o + 1] = Math.min(255, Math.round((painted / PHERO_CAP) * 255));
+      this.pheroTexData[o + 3] = 255;
     }
+    this.blurPheromoneTexture();
+    this.pheroTex.needsUpdate = true;
     const push = (
       px: number,
       py: number,
@@ -1611,11 +1703,11 @@ export class WorldView {
     const shade = (value: number, painted: number): { r: number; g: number; b: number; width: number } => {
       const fade = Math.min(1, value / 56) ** 0.62;
       const mix = Math.min(1, painted / Math.max(0.001, value));
-      // Ant trails stay lime. Painted scent shifts toward amber so the two read apart.
-      const r = Math.min(this.smell ? 0.46 : 0.38, (0.14 + 0.14 * fade + 0.22 * mix) * boost);
-      const g = Math.min(this.smell ? 0.5 : 0.4, (0.28 + 0.14 * fade - 0.08 * mix) * boost);
-      const b = Math.min(0.14, (0.03 + 0.06 * mix) * fade);
-      const width = (1.18 + 0.55 * fade) * boost;
+      const paintHue = mix > 0.35;
+      const r = Math.min(0.7, (paintHue ? 0.62 : 0.16) * fade * boost);
+      const g = Math.min(0.62, (paintHue ? 0.28 : 0.58) * fade * boost);
+      const b = Math.min(0.16, (paintHue ? 0.05 : 0.12) * fade);
+      const width = (1.35 + 0.45 * fade) * boost;
       return { r, g, b, width };
     };
     const drawFloor = (
@@ -1648,15 +1740,17 @@ export class WorldView {
       const x = index % WORLD_W;
       const y = Math.floor(index / WORLD_W) % WORLD_H;
       const z = Math.floor(index / (WORLD_W * WORLD_H));
+      // Surface scent is the filtered band. Underground still uses soft round marks.
+      if (y === SURFACE_Y) continue;
       if (!drawFloor(x, y, z, x + 0.5, z + 0.5, cell.value, cell.painted, 1)) break;
       const east = field.get(index + 1);
-      if (east && x + 1 < WORLD_W) {
+      if (east && x + 1 < WORLD_W && y < SURFACE_Y) {
         const value = (cell.value + east.value) * 0.5;
         const painted = (cell.painted + east.painted) * 0.5;
         if (!drawFloor(x, y, z, x + 1, z + 0.5, value, painted, 0.92)) break;
       }
       const south = field.get(index + WORLD_W * WORLD_H);
-      if (south && z + 1 < WORLD_D) {
+      if (south && z + 1 < WORLD_D && y < SURFACE_Y) {
         const value = (cell.value + south.value) * 0.5;
         const painted = (cell.painted + south.painted) * 0.5;
         if (!drawFloor(x, y, z, x + 0.5, z + 1, value, painted, 0.92)) break;
