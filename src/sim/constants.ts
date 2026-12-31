@@ -16,9 +16,9 @@ export const DIG_RADIUS = 1.55;
 export const PHERO_DEPOSIT = 34;
 export const PHERO_CAP = 90;
 /** Fraction of a cell's pheromone shared with walkable neighbors per tick. */
-export const PHERO_DIFFUSION = 0.012;
-/** Multiplicative loss per tick after diffusion. ~15s half-life at 10 Hz. */
-export const PHERO_EVAP = 0.0045;
+export const PHERO_DIFFUSION = 0.0035;
+/** Multiplicative loss per tick after diffusion. Faster than before so a trail stays a band. */
+export const PHERO_EVAP = 0.008;
 /** Weight multiplier is `1 + pheromone * PHERO_FOLLOW`. */
 export const PHERO_FOLLOW = 0.28;
 export const FOOD_SENSE = 5.5;
@@ -44,11 +44,15 @@ export const PAINT_REFILL_BASE = 6;
 export const PAINT_REFILL_PER_WORKER = 0.05;
 
 export const SAVE_KEY = 'antidle_v1';
-export const SAVE_VERSION = 1;
+export const SAVE_VERSION = 3;
+/** One-cell tunnels use floor, wall, and ceiling slots. The cap is the slot count. */
+export const TUNNEL_CAP = 5;
+/** Surface cells are open, so a slightly higher cap still lets the entrance flow. */
+export const SURFACE_CAP = 6;
 export const LANG_KEY = 'antidle_v1_lang';
 
-/** id, x, y, z, yaw, carrying, reason, unused */
-export const ANT_STRIDE = 8;
+/** id, x, y, z, yaw, carrying, reason, emerged, slot, roll, pitch */
+export const ANT_STRIDE = 11;
 
 export const Reason = {
   Wander: 0,

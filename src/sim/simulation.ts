@@ -3,6 +3,8 @@ import {
   ANT_CELLS_PER_SEC,
   FOOD_SENSE,
   FORAGE_LEASH,
+  SURFACE_CAP,
+  TUNNEL_CAP,
   HOME_DELIVER_DIST,
   PAINT_AMOUNT,
   PAINT_COST,
@@ -28,6 +30,8 @@ import {
 } from './constants';
 import { diffuse, evaporate } from './pheromone';
 import { makeRng } from './rng';
+import { BODY_GAP_MIN, bodyGap, capsuleSamples, queenGap, type BodyPose } from './body';
+import { chamberSlotCount, preferredSlots, shaftPose, shaftSlotCount, slotPose, surfaceSlotCount, tunnelSlotCount } from './slots';
 
 const DIRS: ReadonlyArray<readonly [number, number, number]> = [
   [1, 0, 0],
@@ -64,6 +68,12 @@ export interface AntState {
   reason: ReasonCode;
   /** Sim tick when this worker becomes visible and starts walking. */
   emergeAt: number;
+  /** Slot held in the current cell. */
+  slot: number;
+  /** Slot reserved in the destination cell. */
+  nslot: number;
+  roll: number;
+  pitch: number;
 }
 
 export interface PlaceQueenResult {
@@ -95,6 +105,8 @@ export class Simulation {
   readonly farFood: { x: number; y: number; z: number };
 
   ants: AntState[] = [];
+  private pendingWorkers = 0;
+  private nextAntId = 0;
   queen: { x: number; y: number; z: number } | null = null;
   foodCollected = 0;
   farFoodCollected = 0;
@@ -108,6 +120,7 @@ export class Simulation {
   private readonly walk: Uint8Array;
   private readonly home: Int16Array;
   private readonly crowd: Uint8Array;
+  private readonly reserved: Uint8Array;
   private phero: Float32Array;
   private pheroNext: Float32Array;
   private painted: Float32Array;
@@ -127,6 +140,7 @@ export class Simulation {
     this.walk = new Uint8Array(n);
     this.home = new Int16Array(n);
     this.crowd = new Uint8Array(n);
+    this.reserved = new Uint8Array(n);
     this.phero = new Float32Array(n);
     this.pheroNext = new Float32Array(n);
     this.painted = new Float32Array(n);
@@ -173,6 +187,29 @@ export class Simulation {
   paintedAt(x: number, y: number, z: number): number {
     if (!this.inBounds(x, y, z)) return 0;
     return this.painted[this.index(x, y, z)];
+  }
+
+  restoreFood(foodCollected: number, farFoodCollected: number): void {
+    this.foodCollected = Math.max(0, Math.floor(foodCollected));
+    this.farFoodCollected = Math.min(this.foodCollected, Math.max(0, Math.floor(farFoodCollected)));
+  }
+
+  restoreProgress(
+    tick: number,
+    paintSupply: number,
+    index: ArrayLike<number>,
+    value: ArrayLike<number>,
+    painted: ArrayLike<number>,
+  ): void {
+    this.tickCount = Math.max(0, Math.floor(tick));
+    this.paintSupply = Math.max(0, paintSupply);
+    const n = Math.min(index.length, value.length, painted.length);
+    for (let k = 0; k < n; k++) {
+      const i = index[k];
+      if (i < 0 || i >= this.phero.length) continue;
+      this.phero[i] = Math.max(0, value[k]);
+      this.painted[i] = Math.max(0, painted[k]);
+    }
   }
 
   pheromoneSum(): number {
@@ -258,15 +295,11 @@ export class Simulation {
     this.queen = { x, y, z };
     this.refresh();
     this.ants = [];
-    const spots = this.chamberSpots(x, y, z);
-    for (let i = 0; i < WORKER_COUNT; i++) {
-      const spot = spots[i % spots.length];
-      const ant = this.makeAnt(i, spot.x, spot.y, spot.z);
-      ant.t = ((i * 0.17) % 0.84);
-      ant.emergeAt = Math.floor(i / 2) * 3;
-      this.ants.push(ant);
-    }
+    this.pendingWorkers = WORKER_COUNT;
+    this.nextAntId = 0;
+    this.releaseWorkers();
     this.recountCrowd();
+    this.reserved.set(this.crowd);
     for (const ant of this.ants) {
       this.chooseNext(ant);
       this.syncPosition(ant);
@@ -323,9 +356,26 @@ export class Simulation {
     return painted;
   }
 
+  /** Cells the colony dug on its own during the last tick. */
+  autoDug: number[] = [];
+  /** True after the colony first widens the entrance shaft. */
+  colonyWidened = false;
+  blockedDecisions = 0;
+  moveDecisions = 0;
+  slotBlocked = 0;
+  slotChecks = 0;
+
   tick(): void {
     this.tickCount++;
+    this.widenEntrance();
+    this.releaseWorkers();
     this.recountCrowd();
+    this.reserved.set(this.crowd);
+    for (const ant of this.ants) {
+      if (ant.nx === ant.cx && ant.ny === ant.cy && ant.nz === ant.cz) continue;
+      const dest = this.index(ant.nx, ant.ny, ant.nz);
+      if (this.reserved[dest] < 255) this.reserved[dest] += 1;
+    }
     const step = ANT_CELLS_PER_SEC / SIM_HZ;
     for (const ant of this.ants) {
       if (this.tickCount < ant.emergeAt) continue;
@@ -369,6 +419,9 @@ export class Simulation {
       out[o + 5] = a.carrying ? 1 : 0;
       out[o + 6] = a.reason;
       out[o + 7] = this.tickCount >= a.emergeAt ? 1 : 0;
+      out[o + 8] = a.slot;
+      out[o + 9] = a.roll;
+      out[o + 10] = a.pitch;
     }
     return out;
   }
@@ -495,7 +548,120 @@ export class Simulation {
       carryingFar: false,
       reason: Reason.Wander,
       emergeAt: 0,
+      slot: 0,
+      nslot: 0,
+      roll: 0,
+      pitch: 0,
     };
+  }
+
+  /**
+   * The one-cell entrance shaft stays a bottleneck even with wall slots, so the
+   * colony widens the shaft beside the queen, one cell at a time.
+   */
+  /**
+   * Widen only the shaft that connects the nest to the surface.
+   * Chamber cells and existing player tunnels are left alone.
+   */
+  private widenEntrance(): void {
+    this.autoDug = [];
+    if (!this.queen) return;
+    if (this.tickCount % (SIM_HZ * 4) !== 0) return;
+    const shaft = this.entranceShaft();
+    if (!shaft) return;
+    const sides: Array<[number, number]> = [
+      [shaft.x + 1, shaft.z],
+      [shaft.x - 1, shaft.z],
+      [shaft.x, shaft.z + 1],
+      [shaft.x, shaft.z - 1],
+    ];
+    for (let y = shaft.top; y >= shaft.bottom; y--) {
+      if (this.shaftLevelWide(shaft.x, y, shaft.z)) continue;
+      for (const [x, z] of sides) {
+        if (!this.inBounds(x, y, z) || !this.isSolid(x, y, z)) continue;
+        if (this.cellKind(x, y, z) === 'chamber') continue;
+        if (!this.excavate(x, y, z)) continue;
+        this.refresh();
+        this.autoDug.push(this.index(x, y, z));
+        this.colonyWidened = true;
+        return;
+      }
+    }
+  }
+
+  /** Surface opening reached from the queen, and the vertical shaft under it. */
+  private entranceShaft(): { x: number; z: number; top: number; bottom: number } | null {
+    if (!this.queen) return null;
+    const seen = new Uint8Array(this.solid.length);
+    const queue: Array<[number, number, number]> = [[this.queen.x, this.queen.y, this.queen.z]];
+    seen[this.index(this.queen.x, this.queen.y, this.queen.z)] = 1;
+    let best: { x: number; z: number; dist: number } | null = null;
+    while (queue.length > 0) {
+      const [x, y, z] = queue.shift()!;
+      if (y === this.surfaceY - 1 && this.isWalkable(x, this.surfaceY, z)) {
+        const dist = Math.abs(x - this.queen.x) + Math.abs(z - this.queen.z);
+        if (!best || dist < best.dist || (dist === best.dist && (x < best.x || (x === best.x && z < best.z)))) {
+          best = { x, z, dist };
+        }
+      }
+      for (const [dx, dy, dz] of DIRS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        const nz = z + dz;
+        if (!this.isWalkable(nx, ny, nz) || ny >= this.surfaceY) continue;
+        const i = this.index(nx, ny, nz);
+        if (seen[i]) continue;
+        seen[i] = 1;
+        queue.push([nx, ny, nz]);
+      }
+    }
+    if (!best) return null;
+    let bottom = this.surfaceY - 1;
+    for (let y = this.surfaceY - 1; y > this.queen.y; y--) {
+      if (!this.isWalkable(best.x, y, best.z)) break;
+      if (this.cellKind(best.x, y, best.z) === 'chamber') break;
+      bottom = y;
+    }
+    return { x: best.x, z: best.z, top: this.surfaceY - 1, bottom };
+  }
+
+  private shaftLevelWide(x: number, y: number, z: number): boolean {
+    return (
+      this.isWalkable(x + 1, y, z) ||
+      this.isWalkable(x - 1, y, z) ||
+      this.isWalkable(x, y, z + 1) ||
+      this.isWalkable(x, y, z - 1)
+    );
+  }
+
+  /** Place waiting workers only into cells that are still under the occupancy cap. */
+  private releaseWorkers(): void {
+    if (!this.queen || this.pendingWorkers <= 0) return;
+    const spots = this.chamberSpots(this.queen.x, this.queen.y, this.queen.z);
+    this.recountCrowd();
+    while (this.pendingWorkers > 0) {
+      let spot: { x: number; y: number; z: number } | null = null;
+      for (const candidate of spots) {
+        const probe = this.makeAnt(-1, candidate.x, candidate.y, candidate.z);
+        if (this.freeSlot(candidate.x, candidate.y, candidate.z, probe) >= 0) {
+          spot = candidate;
+          break;
+        }
+      }
+      if (!spot) break;
+      const id = this.nextAntId++;
+      const ant = this.makeAnt(id, spot.x, spot.y, spot.z);
+      ant.t = 0;
+      ant.emergeAt = this.tickCount + Math.floor(id / 2) * 3;
+      const slot = this.freeSlot(spot.x, spot.y, spot.z, ant);
+      if (slot < 0) break;
+      ant.slot = slot;
+      ant.nslot = ant.slot;
+      this.ants.push(ant);
+      const i = this.index(spot.x, spot.y, spot.z);
+      if (this.crowd[i] < 255) this.crowd[i] += 1;
+      this.pendingWorkers--;
+    }
   }
 
   private refillPaint(): void {
@@ -561,6 +727,89 @@ export class Simulation {
     }
   }
 
+  cellKind(x: number, y: number, z: number): 'surface' | 'chamber' | 'shaft' | 'tunnel' {
+    if (y >= this.surfaceY) return 'surface';
+    let exits = 0;
+    if (this.isWalkable(x + 1, y, z)) exits++;
+    if (this.isWalkable(x - 1, y, z)) exits++;
+    if (this.isWalkable(x, y, z + 1)) exits++;
+    if (this.isWalkable(x, y, z - 1)) exits++;
+    if (exits > 2) return 'chamber';
+    if (!this.hasFloor(x, y, z) && this.hasFloor(x, y - 1, z)) return 'chamber';
+    if (!this.hasFloor(x, y, z) && (this.isWalkable(x, y + 1, z) || this.isWalkable(x, y - 1, z))) return 'shaft';
+    const roomy = (nx: number, nz: number) => {
+      if (!this.isWalkable(nx, y, nz)) return false;
+      let n = 0;
+      if (this.isWalkable(nx + 1, y, nz)) n++;
+      if (this.isWalkable(nx - 1, y, nz)) n++;
+      if (this.isWalkable(nx, y, nz + 1)) n++;
+      if (this.isWalkable(nx, y, nz - 1)) n++;
+      return n >= 3;
+    };
+    if (roomy(x + 1, z) || roomy(x - 1, z) || roomy(x, z + 1) || roomy(x, z - 1)) return 'chamber';
+    return 'tunnel';
+  }
+
+  cellCap(x: number, y: number, z: number): number {
+    const kind = this.cellKind(x, y, z);
+    if (kind === 'surface') return Math.min(SURFACE_CAP, surfaceSlotCount());
+    if (kind === 'chamber') return chamberSlotCount();
+    if (kind === 'shaft') return shaftSlotCount();
+    return tunnelSlotCount(this.isSolid(x, y + 1, z));
+  }
+
+  slotTaken(x: number, y: number, z: number, slot: number, ignore: AntState | null): boolean {
+    for (const ant of this.ants) {
+      if (ant === ignore) continue;
+      if (ant.cx === x && ant.cy === y && ant.cz === z && ant.slot === slot) return true;
+      if ((ant.nx !== ant.cx || ant.ny !== ant.cy || ant.nz !== ant.cz) && ant.nx === x && ant.ny === y && ant.nz === z && ant.nslot === slot) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  freeSlot(x: number, y: number, z: number, ant: AntState): number {
+    const count = this.cellCap(x, y, z);
+    for (const slot of preferredSlots(count, ant.carrying)) {
+      if (!this.slotTaken(x, y, z, slot, ant)) return slot;
+    }
+    return -1;
+  }
+
+  sharedSlot(): boolean {
+    const seen = new Set<string>();
+    for (const ant of this.ants) {
+      const key = `${ant.cx},${ant.cy},${ant.cz},${ant.slot}`;
+      if (seen.has(key)) return true;
+      seen.add(key);
+      if (ant.nx === ant.cx && ant.ny === ant.cy && ant.nz === ant.cz) continue;
+      const next = `${ant.nx},${ant.ny},${ant.nz},${ant.nslot}`;
+      if (seen.has(next)) return true;
+      seen.add(next);
+    }
+    return false;
+  }
+
+  reservedAt(x: number, y: number, z: number): number {
+    if (!this.inBounds(x, y, z)) return 255;
+    return this.reserved[this.index(x, y, z)];
+  }
+
+  maxTunnelOccupancy(): number {
+    let max = 0;
+    const counts = new Map<number, number>();
+    for (const ant of this.ants) {
+      if (ant.cy >= this.surfaceY) continue;
+      if (this.cellCap(ant.cx, ant.cy, ant.cz) !== TUNNEL_CAP) continue;
+      const i = this.index(ant.cx, ant.cy, ant.cz);
+      const next = (counts.get(i) ?? 0) + 1;
+      counts.set(i, next);
+      if (next > max) max = next;
+    }
+    return max;
+  }
+
   private crowdAt(x: number, y: number, z: number): number {
     if (!this.inBounds(x, y, z)) return 0;
     return this.crowd[this.index(x, y, z)];
@@ -571,49 +820,160 @@ export class Simulation {
     return { x: x + 0.5, y: onFloor ? y + 0.04 : y + 0.42, z: z + 0.5 };
   }
 
+  private poseIn(x: number, y: number, z: number, slot: number, yaw: number, climbUp: boolean) {
+    const kind = this.cellKind(x, y, z);
+    if (kind === 'shaft') return shaftPose(x, y, z, Math.min(slot, shaftSlotCount() - 1), climbUp);
+    return slotPose(x, y, z, slot, yaw, this.hasFloor(x, y, z), kind === 'tunnel');
+  }
+
   private syncPosition(ant: AntState): void {
-    const a = this.stand(ant.cx, ant.cy, ant.cz);
-    const b = this.stand(ant.nx, ant.ny, ant.nz);
+    this.faceTravel(ant);
+    const climbUp = ant.ny >= ant.cy;
+    const a = this.poseIn(ant.cx, ant.cy, ant.cz, ant.slot, ant.yaw, climbUp);
+    const b = this.poseIn(ant.nx, ant.ny, ant.nz, ant.nslot, ant.yaw, climbUp);
     const t = Math.min(1, Math.max(0, ant.t));
     ant.x = a.x + (b.x - a.x) * t;
     ant.y = a.y + (b.y - a.y) * t;
     ant.z = a.z + (b.z - a.z) * t;
-    const lane = ((ant.id % 5) - 2) * 0.048;
-    ant.x += Math.cos(ant.yaw) * lane;
-    ant.z -= Math.sin(ant.yaw) * lane;
+    ant.roll = a.roll + (b.roll - a.roll) * t;
+    ant.pitch = a.pitch + (b.pitch - a.pitch) * t;
   }
 
-  /** Soft local separation so workers form a stream instead of one overlapping clump. */
+  /** Ease the heading toward the current step so workers face where they walk. */
+  private faceTravel(ant: AntState): void {
+    const dx = ant.nx - ant.cx;
+    const dz = ant.nz - ant.cz;
+    if (dx === 0 && dz === 0) return;
+    const target = Math.atan2(dx, dz);
+    let diff = target - ant.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    ant.yaw += diff * 0.45;
+  }
+
+  bodyPose(ant: AntState): BodyPose {
+    return { x: ant.x, y: ant.y, z: ant.z, yaw: ant.yaw, roll: ant.roll, pitch: ant.pitch };
+  }
+
+  minBodyGap(): number {
+    let gap = Infinity;
+    for (let i = 0; i < this.ants.length; i++) {
+      if (this.tickCount < this.ants[i].emergeAt) continue;
+      for (let j = i + 1; j < this.ants.length; j++) {
+        if (this.tickCount < this.ants[j].emergeAt) continue;
+        gap = Math.min(gap, bodyGap(this.bodyPose(this.ants[i]), this.bodyPose(this.ants[j])));
+      }
+      const queen = this.queenPose();
+      if (queen) gap = Math.min(gap, queenGap(this.bodyPose(this.ants[i]), queen));
+    }
+    return gap;
+  }
+
+  queenPose(): BodyPose | null {
+    if (!this.queen) return null;
+    const y = this.hasFloor(this.queen.x, this.queen.y, this.queen.z) ? this.queen.y + 0.04 : this.queen.y + 0.2;
+    return { x: this.queen.x + 0.5, y, z: this.queen.z + 0.5, yaw: 0, roll: 0, pitch: 0 };
+  }
+
+  bodyOutsideCavity(): boolean {
+    for (const ant of this.ants) {
+      if (this.tickCount < ant.emergeAt) continue;
+      if (this.poseOutsideCavity(ant)) return true;
+    }
+    return false;
+  }
+
+  private poseOutsideCavity(ant: AntState): boolean {
+    for (const point of capsuleSamples(this.bodyPose(ant))) {
+      const x = Math.floor(point.x);
+      const y = Math.floor(point.y);
+      const z = Math.floor(point.z);
+      if (y >= this.surfaceY) continue;
+      if (!this.isWalkable(x, y, z)) return true;
+    }
+    return false;
+  }
+
+
+  /** Push overlapping bodies apart, then put anyone pushed into soil back in the cavity. */
   private separateAnts(): void {
-    const minDist = 0.145;
-    for (let iter = 0; iter < 7; iter++) {
+    for (let iter = 0; iter < 16; iter++) {
+      const queen = this.queenPose();
+      if (queen) {
+        for (const ant of this.ants) {
+          if (this.tickCount < ant.emergeAt) continue;
+          const gap = queenGap(this.bodyPose(ant), queen);
+          if (gap >= BODY_GAP_MIN) continue;
+          let dx = ant.x - queen.x;
+          let dz = ant.z - queen.z;
+          let dist = Math.hypot(dx, dz);
+          if (dist < 1e-4) {
+            dx = 0.04;
+            dz = 0.02;
+            dist = Math.hypot(dx, dz);
+          }
+          const push = BODY_GAP_MIN - gap + 0.04;
+          const ax = ant.x;
+          const ay = ant.y;
+          const az = ant.z;
+          ant.x += (dx / dist) * push;
+          ant.z += (dz / dist) * push;
+          if (this.poseOutsideCavity(ant)) {
+            ant.x = ax;
+            ant.y = ay;
+            ant.z = az;
+          }
+        }
+      }
       for (let i = 0; i < this.ants.length; i++) {
         const a = this.ants[i];
+        if (this.tickCount < a.emergeAt) continue;
         for (let j = i + 1; j < this.ants.length; j++) {
           const b = this.ants[j];
-          const dx = b.x - a.x;
-          const dz = b.z - a.z;
-          const dy = b.y - a.y;
-          if (Math.abs(dy) > 0.28) continue;
-          let dist = Math.hypot(dx, dz);
-          if (dist < 1e-5) {
-            const push = 0.05;
-            const ang = (a.id + 1) * 1.7 + iter;
-            a.x -= Math.cos(ang) * push;
-            a.z -= Math.sin(ang) * push;
-            b.x += Math.cos(ang) * push;
-            b.z += Math.sin(ang) * push;
-            continue;
+          if (this.tickCount < b.emergeAt) continue;
+          const gap = bodyGap(this.bodyPose(a), this.bodyPose(b));
+          if (gap >= BODY_GAP_MIN) continue;
+          let dx = b.x - a.x;
+          let dy = b.y - a.y;
+          let dz = b.z - a.z;
+          let dist = Math.hypot(dx, dy, dz);
+          if (dist < 1e-4) {
+            dx = 0.02;
+            dy = 0;
+            dz = 0.01;
+            dist = Math.hypot(dx, dy, dz);
           }
-          if (dist >= minDist) continue;
-          const push = (minDist - dist) * 0.52;
-          const nx = dx / dist;
-          const nz = dz / dist;
-          a.x -= nx * push;
-          a.z -= nz * push;
-          b.x += nx * push;
-          b.z += nz * push;
+          const push = (BODY_GAP_MIN - gap) * 0.55 + 0.01;
+          const ax = a.x;
+          const ay = a.y;
+          const az = a.z;
+          const bx = b.x;
+          const by = b.y;
+          const bz = b.z;
+          a.x -= (dx / dist) * push;
+          a.y -= (dy / dist) * push;
+          a.z -= (dz / dist) * push;
+          b.x += (dx / dist) * push;
+          b.y += (dy / dist) * push;
+          b.z += (dz / dist) * push;
+          if (this.poseOutsideCavity(a)) {
+            a.x = ax;
+            a.y = ay;
+            a.z = az;
+          }
+          if (this.poseOutsideCavity(b)) {
+            b.x = bx;
+            b.y = by;
+            b.z = bz;
+          }
         }
+      }
+      for (const ant of this.ants) {
+        if (this.tickCount < ant.emergeAt || !this.poseOutsideCavity(ant)) continue;
+        const cx = ant.cx + 0.5;
+        const cz = ant.cz + 0.5;
+        ant.x += (cx - ant.x) * 0.35;
+        ant.z += (cz - ant.z) * 0.35;
       }
     }
   }
@@ -632,6 +992,7 @@ export class Simulation {
     ant.cx = ant.nx;
     ant.cy = ant.ny;
     ant.cz = ant.nz;
+    ant.slot = ant.nslot;
     ant.t = 0;
     if (ant.carrying) {
       // Farther from the nest (closer to food) gets a stronger drop, so the
@@ -659,7 +1020,11 @@ export class Simulation {
   private trailAmount(x: number, y: number, z: number): number {
     const dist = this.homeDist(x, y, z);
     const far = dist < 0 ? 10 : dist;
-    return PHERO_DEPOSIT * (0.3 + Math.min(1.35, far / 12));
+    const amount = PHERO_DEPOSIT * (0.3 + Math.min(1.35, far / 12));
+    // The entrance is walked constantly. A lighter drop keeps that scent a trail
+    // instead of a saturated wash, while the path out to food stays strong.
+    if (far <= 3) return amount * 0.38;
+    return amount;
   }
 
   private chooseNext(ant: AntState): void {
@@ -685,13 +1050,26 @@ export class Simulation {
       const y = ant.cy + dy;
       const z = ant.cz + dz;
       if (!this.isWalkable(x, y, z)) continue;
+      if (!(x === ant.cx && y === ant.cy && z === ant.cz)) {
+        this.slotChecks++;
+        if (this.freeSlot(x, y, z, ant) < 0) {
+          this.slotBlocked++;
+          continue;
+        }
+      }
       let w = 1;
       if (x === ant.px && y === ant.py && z === ant.pz) w = 0.08;
       const occ = this.crowdAt(x, y, z);
-      if (occ >= 1) w *= 0.62;
-      if (occ >= 2) w *= 0.42;
-      if (occ >= 3) w *= 0.28;
-      if (occ >= 5) w *= 0.18;
+      if (ant.carrying) {
+        // Carriers may queue on the trail. Pushing them sideways is what
+        // painted a wide scent field around the entrance.
+        if (occ >= 4) w *= 0.45;
+      } else {
+        if (occ >= 1) w *= 0.55;
+        if (occ >= 2) w *= 0.28;
+        if (occ >= 3) w *= 0.12;
+        if (occ >= 4) w *= 0.04;
+      }
       if (ant.carrying) {
         if (this.hasFloor(x, y, z)) w *= 2.4;
         else w *= 0.4;
@@ -699,8 +1077,12 @@ export class Simulation {
         const d0 = this.homeDist(ant.cx, ant.cy, ant.cz);
         const d1 = this.homeDist(x, y, z);
         if (d0 < 0 || d1 < 0) w *= 0.15;
-        else if (d1 < d0) w *= 8;
-        else if (d1 === d0) w *= 0.45;
+        else if (d1 < d0) {
+          w *= 8;
+          // Returning workers reuse the existing trail instead of fanning out
+          // into a wide field of deposits.
+          w *= 1 + this.pheromoneAt(x, y, z) * 2.4;
+        } else if (d1 === d0) w *= 0.45;
         else if (d1 === d0 + 1) w *= 0.16;
         else w *= 0.02;
       } else {
@@ -733,10 +1115,13 @@ export class Simulation {
       options.push({ x, y, z, dx, dy, dz, w });
     }
 
+    this.moveDecisions++;
     if (options.length === 0) {
+      this.blockedDecisions++;
       ant.nx = ant.cx;
       ant.ny = ant.cy;
       ant.nz = ant.cz;
+      ant.nslot = ant.slot;
       ant.reason = ant.carrying ? Reason.Carry : Reason.Wander;
       return;
     }
@@ -756,6 +1141,16 @@ export class Simulation {
     ant.nx = pick.x;
     ant.ny = pick.y;
     ant.nz = pick.z;
+    if (pick.x !== ant.cx || pick.y !== ant.cy || pick.z !== ant.cz) {
+      const slot = this.freeSlot(pick.x, pick.y, pick.z, ant);
+      ant.nslot = slot < 0 ? ant.slot : slot;
+      // The worker still occupies the old cell until it arrives, so only the
+      // destination is reserved now. The old cell is released on arrival.
+      const to = this.index(pick.x, pick.y, pick.z);
+      if (this.reserved[to] < 255) this.reserved[to] += 1;
+    } else {
+      ant.nslot = ant.slot;
+    }
     ant.dx = pick.dx;
     ant.dy = pick.dy;
     ant.dz = pick.dz;

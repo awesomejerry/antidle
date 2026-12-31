@@ -73,7 +73,6 @@ import {
   WORLD_D,
   WORLD_H,
   WORLD_W,
-  PHERO_CAP,
   farFoodCell,
   foodCell,
 } from '../sim/constants';
@@ -117,6 +116,12 @@ interface Ghost {
   alive: boolean;
   phase: number;
   emerged: boolean;
+  roll: number;
+  fromRoll: number;
+  toRoll: number;
+  pitch: number;
+  fromPitch: number;
+  toPitch: number;
 }
 
 function chunkOfOrigin(origin: number): number {
@@ -159,6 +164,12 @@ function makeVoidTexture(): CanvasTexture {
   texture.colorSpace = LinearSRGBColorSpace;
   texture.needsUpdate = true;
   return texture;
+}
+
+/** Compress saturated nest scent so a busy entrance reads as trails, not a blob. */
+function scentDisplay(value: number): number {
+  const n = Math.max(0, value) / 20;
+  return n / (1 + 1.15 * n);
 }
 
 function makeScentTexture(): CanvasTexture {
@@ -209,6 +220,7 @@ export class WorldView {
   private clipAxis: 'x' | 'y' | 'z' = 'y';
   private clipCut = 0;
   private readonly soilMeshes: Mesh[] = [];
+  private shellMesh: Mesh | null = null;
   private readonly antMesh: InstancedMesh;
   private readonly foodMesh: InstancedMesh;
   private readonly pheroMesh: InstancedMesh;
@@ -509,7 +521,7 @@ export class WorldView {
 
     this.debris = new InstancedMesh(
       new BoxGeometry(0.08, 0.06, 0.07),
-      new MeshBasicMaterial({ color: 0x6b4428 }),
+      new MeshBasicMaterial({ color: 0x6b4428, clippingPlanes: this.clipPlanes }),
       48,
     );
     this.debris.count = 0;
@@ -606,6 +618,7 @@ export class WorldView {
   setSolid(solid: Uint8Array<ArrayBufferLike>): void {
     this.solid = solid;
     this.rebuildAll();
+    this.rebuildInnerShell();
     this.syncSectionVoids();
   }
 
@@ -614,6 +627,7 @@ export class WorldView {
       if (index >= 0 && index < this.solid.length) this.solid[index] = 0;
     }
     this.rebuildCells(cells);
+    this.rebuildInnerShell();
     this.syncSectionVoids();
     this.burstDebris(cells);
   }
@@ -669,6 +683,12 @@ export class WorldView {
           alive: true,
           phase: id * 1.618,
           emerged: ants[i + 7] > 0.5,
+          roll: ants[i + 9] ?? 0,
+          fromRoll: ants[i + 9] ?? 0,
+          toRoll: ants[i + 9] ?? 0,
+          pitch: ants[i + 10] ?? 0,
+          fromPitch: ants[i + 10] ?? 0,
+          toPitch: ants[i + 10] ?? 0,
         };
         this.ghosts.set(id, ghost);
       } else {
@@ -678,10 +698,16 @@ export class WorldView {
         ghost.fromY = jump > 2.5 ? y : pose.y;
         ghost.fromZ = jump > 2.5 ? z : pose.z;
         ghost.fromYaw = jump > 2.5 ? yaw : pose.yaw;
+        ghost.fromRoll = jump > 2.5 ? (ants[i + 9] ?? 0) : pose.roll;
+        ghost.fromPitch = jump > 2.5 ? (ants[i + 10] ?? 0) : pose.pitch;
         ghost.toX = x;
         ghost.toY = y;
         ghost.toZ = z;
         ghost.toYaw = yaw;
+        ghost.toRoll = ants[i + 9] ?? 0;
+        ghost.roll = ghost.toRoll;
+        ghost.toPitch = ants[i + 10] ?? 0;
+        ghost.pitch = ghost.toPitch;
         ghost.carrying = ants[i + 5] > 0.5;
         ghost.reason = ants[i + 6];
         ghost.emerged = ants[i + 7] > 0.5;
@@ -842,6 +868,19 @@ export class WorldView {
       const d = Math.hypot(ghost.toX - x, ghost.toZ - z);
       if (d < bestD) {
         bestD = d;
+        best = ghost.id;
+      }
+    }
+    return best;
+  }
+
+  undergroundAntId(): number | null {
+    let best: number | null = null;
+    let bestY = Infinity;
+    for (const ghost of this.ghosts.values()) {
+      if (!ghost.emerged || ghost.toY >= SURFACE_Y - 1.2) continue;
+      if (ghost.toY < bestY) {
+        bestY = ghost.toY;
         best = ghost.id;
       }
     }
@@ -1053,7 +1092,7 @@ export class WorldView {
   private setCaveLight(
     pose: { x: number; y: number; z: number; yaw: number; pitch: number } | null,
   ): void {
-    if (!pose || !this.pilot) {
+    if (!pose || (!this.pilot && this.followId === null)) {
       this.headlamp.intensity = 0;
       this.headSpot.intensity = 0;
       this.caveFill.intensity = 0;
@@ -1097,6 +1136,7 @@ export class WorldView {
       this.scene.fog.color.set(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
       this.scene.fog.near = underground > 0.4 ? 11 : 55;
       this.scene.fog.far = underground > 0.4 ? 32 : 120;
+      this.scene.background = new Color(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
     }
   }
 
@@ -1238,7 +1278,12 @@ export class WorldView {
     else if (this.followId !== null) {
       this.digger.visible = false;
       this.diggerShadow.visible = false;
-      this.setCaveLight(null);
+      const ghost = this.ghosts.get(this.followId);
+      if (ghost && ghost.toY < SURFACE_Y - 0.2) {
+        this.setCaveLight({ x: ghost.toX, y: ghost.toY, z: ghost.toZ, yaw: ghost.toYaw, pitch: 0 });
+      } else {
+        this.setCaveLight(null);
+      }
       this.updateFollow(alpha);
     } else {
       this.digger.visible = false;
@@ -1344,7 +1389,9 @@ export class WorldView {
   }
 
   private touchClipping(): void {
+    const debrisMat = this.debris.material;
     const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat, this.pheroBandMat];
+    if (!Array.isArray(debrisMat)) debrisMat.needsUpdate = true;
     const previewMat = this.paintPreview.material;
     if (!Array.isArray(previewMat)) previewMat.needsUpdate = true;
     for (const material of materials) material.needsUpdate = true;
@@ -1424,6 +1471,59 @@ export class WorldView {
     this.voidMesh.count = count;
     this.voidMesh.visible = count > 0;
     this.voidMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Dark faces on the inside of dug cells, so a one-cell cavity stays closed. */
+  private rebuildInnerShell(): void {
+    const positions: number[] = [];
+    const pushQuad = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      cx: number, cy: number, cz: number,
+      dx: number, dy: number, dz: number,
+    ): void => {
+      positions.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
+    };
+    for (let z = 0; z < WORLD_D; z++) {
+      for (let y = 1; y < SURFACE_Y; y++) {
+        for (let x = 0; x < WORLD_W; x++) {
+          if (this.isSolid(x, y, z)) continue;
+          // Overlap neighboring faces so the cavity corners stay closed.
+          const x0 = x - 0.02;
+          const x1 = x + 1.02;
+          const y0 = y - 0.02;
+          const y1 = y + 1.02;
+          const z0 = z - 0.02;
+          const z1 = z + 1.02;
+          if (this.isSolid(x - 1, y, z) || x === 0) pushQuad(x, y0, z0, x, y1, z0, x, y1, z1, x, y0, z1);
+          if (this.isSolid(x + 1, y, z) || x === WORLD_W - 1) pushQuad(x + 1, y0, z1, x + 1, y1, z1, x + 1, y1, z0, x + 1, y0, z0);
+          if (this.isSolid(x, y - 1, z)) pushQuad(x0, y, z1, x1, y, z1, x1, y, z0, x0, y, z0);
+          if (this.isSolid(x, y + 1, z)) pushQuad(x0, y + 1, z0, x1, y + 1, z0, x1, y + 1, z1, x0, y + 1, z1);
+          if (this.isSolid(x, y, z - 1) || z === 0) pushQuad(x1, y0, z, x1, y1, z, x0, y1, z, x0, y0, z);
+          if (this.isSolid(x, y, z + 1) || z === WORLD_D - 1) pushQuad(x0, y0, z + 1, x0, y1, z + 1, x1, y1, z + 1, x1, y0, z + 1);
+        }
+      }
+    }
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(Float32Array.from(positions), 3));
+    geometry.computeVertexNormals();
+    if (!this.shellMesh) {
+      this.shellMesh = new Mesh(
+        geometry,
+        new MeshStandardMaterial({
+          color: 0x3a2418,
+          roughness: 1,
+          metalness: 0,
+          side: DoubleSide,
+          clippingPlanes: this.clipPlanes,
+        }),
+      );
+      this.shellMesh.renderOrder = 1;
+      this.scene.add(this.shellMesh);
+    } else {
+      this.shellMesh.geometry.dispose();
+      this.shellMesh.geometry = geometry;
+    }
   }
 
   private hasFloor(x: number, y: number, z: number): boolean {
@@ -1514,23 +1614,21 @@ export class WorldView {
     this.syncStencil(key, geometry);
   }
 
-  private pose(ghost: Ghost, alpha: number): { x: number; y: number; z: number; yaw: number } {
+  private pose(ghost: Ghost, alpha: number): { x: number; y: number; z: number; yaw: number; roll: number; pitch: number } {
     return {
       x: lerp(ghost.fromX, ghost.toX, alpha),
       y: lerp(ghost.fromY, ghost.toY, alpha),
       z: lerp(ghost.fromZ, ghost.toZ, alpha),
       yaw: lerpAngle(ghost.fromYaw, ghost.toYaw, alpha),
+      roll: lerp(ghost.fromRoll, ghost.toRoll, alpha),
+      pitch: lerp(ghost.fromPitch, ghost.toPitch, alpha),
     };
   }
 
-  private viewScale(x: number, y: number, z: number): number {
-    if (this.followId !== null) return 1.32;
-    const dist = Math.hypot(this.camera.position.x - x, this.camera.position.y - y, this.camera.position.z - z);
-    if (this.pilot) {
-      if (dist < 5.5) return 1;
-      return Math.min(1.38, 1 + (dist - 5.5) * 0.035);
-    }
-    return Math.min(2.05, Math.max(1.28, 1.12 + dist * 0.018));
+  private viewScale(_x: number, y: number, _z: number): number {
+    // Draw at the mesh size the separation pass spaces for, including the surface.
+    if (y < SURFACE_Y) return 1;
+    return 1;
   }
 
   private writeAnts(_now: number, alpha: number): void {
@@ -1554,7 +1652,8 @@ export class WorldView {
       const moving = Math.min(1, travel / 0.07);
       const scale = this.viewScale(pose.x, pose.y, pose.z) * (followed ? 1.06 : 1) * (ghost.carrying ? 1.03 : 1);
       this.dummy.position.set(pose.x, pose.y, pose.z);
-      this.dummy.rotation.set(0, pose.yaw, 0);
+      this.dummy.rotation.set(pose.pitch, pose.yaw, 0);
+      this.dummy.rotateZ(pose.roll);
       this.dummy.scale.setScalar(scale);
       this.dummy.updateMatrix();
       this.antMesh.setMatrixAt(n, this.dummy.matrix);
@@ -1566,7 +1665,8 @@ export class WorldView {
         this.mouthWorld.copy(this.workerMouth).multiplyScalar(scale);
         this.mouthWorld.applyAxisAngle(this.dummy.up, pose.yaw);
         this.dummy.position.set(pose.x + this.mouthWorld.x, pose.y + this.mouthWorld.y, pose.z + this.mouthWorld.z);
-        this.dummy.rotation.set(0, pose.yaw, 0);
+        this.dummy.rotation.set(pose.pitch, pose.yaw, 0);
+        this.dummy.rotateZ(pose.roll);
         this.dummy.scale.setScalar(scale);
         this.dummy.updateMatrix();
         this.foodMesh.setMatrixAt(foodN, this.dummy.matrix);
@@ -1628,7 +1728,7 @@ export class WorldView {
             const nx = x + dx;
             const nz = z + dz;
             if (nx < 0 || nz < 0 || nx >= WORLD_W || nz >= WORLD_D) continue;
-            const w = dx === 0 && dz === 0 ? 6 : dx === 0 || dz === 0 ? 2 : 1;
+            const w = dx === 0 && dz === 0 ? 8 : dx === 0 || dz === 0 ? 1 : 0;
             const o = (nx + nz * WORLD_W) * 4;
             ant += src[o] * w;
             painted += src[o + 1] * w;
@@ -1641,9 +1741,9 @@ export class WorldView {
         const total = antN + paintN;
         const mixPaint = total <= 0.001 ? 0 : paintN / total;
         const hueMix = mixPaint < 0.18 ? 0 : mixPaint > 0.62 ? 1 : (mixPaint - 0.18) / 0.44;
-        const glow = Math.min(0.78, total * (this.smell ? 1.2 : 0.95));
-        const floor = this.smell ? 0.04 : 0.015;
-        const alpha = total < floor ? 0 : Math.min(1, (total - floor) / 0.16) * (this.smell ? 0.8 : 0.64);
+        const glow = Math.min(0.68, total * (this.smell ? 1.15 : 0.92));
+        const floor = this.smell ? 0.08 : 0.12;
+        const alpha = total < floor ? 0 : Math.min(1, (total - floor) / 0.22) * (this.smell ? 0.8 : 0.7);
         dst[o] = Math.round((0.28 + (1.0 - 0.28) * hueMix) * glow * 255);
         dst[o + 1] = Math.round((0.95 + (0.52 - 0.95) * hueMix) * glow * 255);
         dst[o + 2] = Math.round((0.32 + (0.08 - 0.32) * hueMix) * glow * 255);
@@ -1663,16 +1763,20 @@ export class WorldView {
       const value = this.pheroValue[i];
       if (value < threshold) continue;
       const painted = i < this.pheroPainted.length ? this.pheroPainted[i] : 0;
+      // Low concentrations stay invisible so a trail reads as a band, not a field.
+      if (value < 7 && painted < 7) continue;
       field.set(this.pheroIndex[i], { value, painted });
       const index = this.pheroIndex[i];
       const x = index % WORLD_W;
       const y = Math.floor(index / WORLD_W) % WORLD_H;
       const z = Math.floor(index / (WORLD_W * WORLD_H));
       if (y !== SURFACE_Y) continue;
+      // The shaft mouth has no floor. Painting scent there reads as a square patch.
+      if (!this.hasFloor(x, y, z)) continue;
       const ant = Math.max(0, value - painted);
       const o = (x + z * WORLD_W) * 4;
-      this.pheroTexData[o] = Math.min(255, Math.round((ant / PHERO_CAP) * 255));
-      this.pheroTexData[o + 1] = Math.min(255, Math.round((painted / PHERO_CAP) * 255));
+      this.pheroTexData[o] = Math.min(255, Math.round(scentDisplay(ant) * 255));
+      this.pheroTexData[o + 1] = Math.min(255, Math.round(scentDisplay(painted) * 255));
       this.pheroTexData[o + 3] = 255;
     }
     this.blurPheromoneTexture();
@@ -1701,7 +1805,7 @@ export class WorldView {
       return true;
     };
     const shade = (value: number, painted: number): { r: number; g: number; b: number; width: number } => {
-      const fade = Math.min(1, value / 56) ** 0.62;
+      const fade = scentDisplay(value);
       const mix = Math.min(1, painted / Math.max(0.001, value));
       const paintHue = mix > 0.35;
       const r = Math.min(0.7, (paintHue ? 0.62 : 0.16) * fade * boost);
@@ -1772,7 +1876,7 @@ export class WorldView {
     const back = underground ? 1.25 : 2.15;
     const up = underground ? 0.52 : 1.32;
     const desired = body.clone().addScaledVector(forward, -back).add(new Vector3(0, up, 0));
-    const resolved = this.pullCameraClear(body, desired, underground ? 0.8 : 1.45, true);
+    const resolved = this.pullCameraClear(body, desired, underground ? 0.8 : 1.45, !underground);
     const tooClose = resolved.distanceTo(body) < (underground ? 0.85 : 1.7);
     if (
       tooClose ||
@@ -1784,10 +1888,23 @@ export class WorldView {
         .clone()
         .addScaledVector(forward, underground ? -0.7 : -1.35)
         .add(new Vector3(0, underground ? 0.85 : 1.85, 0));
-      resolved.copy(this.pullCameraClear(body, lifted, underground ? 0.7 : 1.5, true));
+      resolved.copy(this.pullCameraClear(body, lifted, underground ? 0.7 : 1.5, !underground));
     }
     if (this.cameraBlocked(resolved) || resolved.distanceTo(body) < (underground ? 0.7 : 1.55)) {
-      resolved.copy(body).addScaledVector(forward, -1.2).add(new Vector3(0, underground ? 1.1 : 1.7, 0));
+      resolved.copy(body).addScaledVector(forward, underground ? -0.55 : -1.2).add(new Vector3(0, underground ? 0.28 : 1.7, 0));
+    }
+    if (underground) {
+      // A one-cell tunnel roof is less than a cell above the worker. Lifting the
+      // lens through that roof is what showed the surface.
+      const ceiling = Math.floor(pose.y) + 0.86;
+      if (resolved.y > ceiling) resolved.y = ceiling;
+      if (resolved.y < Math.floor(pose.y) + 0.12) resolved.y = Math.floor(pose.y) + 0.12;
+      if (this.cameraBlocked(resolved) || cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.08)) {
+        const backX = pose.x - Math.sin(pose.yaw) * 0.35;
+        const backZ = pose.z - Math.cos(pose.yaw) * 0.35;
+        resolved.set(backX, Math.floor(pose.y) + 0.42, backZ);
+        if (this.cameraBlocked(resolved)) resolved.set(pose.x, Math.floor(pose.y) + 0.42, pose.z);
+      }
     }
     if (!underground && resolved.y < SURFACE_Y + 0.7) resolved.y = SURFACE_Y + 0.7;
     // Lock onto the worker every frame so the lens cannot lag onto empty ground.
@@ -1849,14 +1966,17 @@ export class WorldView {
       const x = (index % WORLD_W) + 0.5;
       const y = Math.floor(index / WORLD_W) % WORLD_H + 0.5;
       const z = Math.floor(index / (WORLD_W * WORLD_H)) + 0.5;
+      const floorY = this.hasFloor(Math.floor(x), Math.floor(y), Math.floor(z))
+        ? Math.floor(y) + 0.04
+        : y - 0.2;
       for (let k = 0; k < 4; k++) {
         const i = this.debrisCursor % 48;
         this.debrisCursor += 1;
-        this.debrisLife[i] = 0.55;
-        this.debrisVel[i * 3] = ((i * 17) % 10) / 10 - 0.5;
-        this.debrisVel[i * 3 + 1] = 0.8 + ((i * 13) % 7) / 10;
-        this.debrisVel[i * 3 + 2] = ((i * 11) % 10) / 10 - 0.5;
-        this.dummy.position.set(x, y, z);
+        this.debrisLife[i] = 0.45;
+        this.debrisVel[i * 3] = 0;
+        this.debrisVel[i * 3 + 1] = 0;
+        this.debrisVel[i * 3 + 2] = 0;
+        this.dummy.position.set(x + (k - 1.5) * 0.08, floorY, z + ((k % 2) - 0.5) * 0.08);
         this.dummy.rotation.set(0.2 * k, 0.4 * i, 0.1);
         this.dummy.scale.setScalar(1);
         this.dummy.updateMatrix();
@@ -1881,10 +2001,6 @@ export class WorldView {
       this.debrisLife[i] -= dt;
       this.debris.getMatrixAt(i, this.dummy.matrix);
       this.dummy.position.setFromMatrixPosition(this.dummy.matrix);
-      this.dummy.position.x += this.debrisVel[i * 3] * dt;
-      this.dummy.position.y += this.debrisVel[i * 3 + 1] * dt;
-      this.dummy.position.z += this.debrisVel[i * 3 + 2] * dt;
-      this.debrisVel[i * 3 + 1] -= 6 * dt;
       this.dummy.scale.setScalar(Math.max(0.05, this.debrisLife[i] * 1.6));
       this.dummy.updateMatrix();
       this.debris.setMatrixAt(i, this.dummy.matrix);

@@ -293,7 +293,7 @@ function renderChrome(): void {
   el.guide4.textContent = t('guide4');
   el.guide1.classList.toggle('done', dugOnce);
   el.guide2.classList.toggle('done', queen !== null);
-  el.guide3.classList.toggle('done', viewMode === 'orbit' && queen !== null);
+  el.guide3.classList.toggle('done', (viewMode === 'orbit' || sawOverview) && queen !== null);
   el.guide4.classList.toggle('done', paintedOnce);
   const colonyRunning = queen !== null;
   el.guide4.classList.toggle('hidden', !colonyRunning);
@@ -337,21 +337,46 @@ function updateCard(): void {
   el.cardWhy.textContent = t(whyKey(selected.reason));
 }
 
-function scheduleSave(): void {
+let lastAnts: Float32Array | null = null;
+let savedTick = 0;
+let savedPheroIndex: number[] = [];
+let savedPheroValue: number[] = [];
+let savedPheroPainted: number[] = [];
+let sawOverview = false;
+let widenNoticeShown = false;
+
+function writeSaveNow(): void {
   if (!ready || !solid) return;
   window.clearTimeout(saveTimer);
+  saveTimer = 0;
+  writeSave({
+    version: SAVE_VERSION,
+    seed,
+    w: WORLD_W,
+    h: WORLD_H,
+    d: WORLD_D,
+    surfaceY: SURFACE_Y,
+    dug: dugFromSolid(solid),
+    queen: queen ? [queen.x, queen.y, queen.z] : null,
+    foodCollected: Number(el.food.textContent ?? '0'),
+    farFoodCollected,
+    tick: savedTick,
+    paintSupply,
+    dugOnce,
+    paintedOnce,
+    sawOverview,
+    pheroIndex: savedPheroIndex,
+    pheroValue: savedPheroValue,
+    pheroPainted: savedPheroPainted,
+  });
+}
+
+function scheduleSave(): void {
+  if (!ready || !solid) return;
+  if (saveTimer) return;
   saveTimer = window.setTimeout(() => {
-    if (!solid) return;
-    writeSave({
-      version: SAVE_VERSION,
-      seed,
-      w: WORLD_W,
-      h: WORLD_H,
-      d: WORLD_D,
-      surfaceY: SURFACE_Y,
-      dug: dugFromSolid(solid),
-      queen: queen ? [queen.x, queen.y, queen.z] : null,
-    });
+    saveTimer = 0;
+    writeSaveNow();
   }, 400);
 }
 
@@ -369,6 +394,7 @@ function setView(next: 'digger' | 'orbit'): void {
   viewMode = next;
   digHeld = false;
   if (next === 'orbit') {
+    sawOverview = true;
     document.exitPointerLock();
     world.leaveDigger(pose);
   } else {
@@ -632,6 +658,11 @@ canvas.addEventListener('pointerup', () => {
 });
 
 window.addEventListener('resize', () => world.resize());
+window.addEventListener('pagehide', () => writeSaveNow());
+window.addEventListener('beforeunload', () => writeSaveNow());
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden') writeSaveNow();
+});
 
 worker.onmessage = (event: MessageEvent<OutMsg>) => {
   const msg = event.data;
@@ -640,7 +671,7 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     seed = msg.seed;
     solid = msg.solid;
     queen = msg.queen ? { x: msg.queen[0], y: msg.queen[1], z: msg.queen[2] } : null;
-    dugOnce = queen !== null;
+    dugOnce = dugOnce || queen !== null;
     if (!dugOnce) {
       for (let i = 0; i < solid.length; i++) {
         const y = Math.floor(i / WORLD_W) % WORLD_H;
@@ -663,6 +694,10 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
   if (msg.type === 'digResult') {
     if (msg.cells.length > 0) dugOnce = true;
     world.applyDig(msg.cells);
+    if (msg.widened && !widenNoticeShown) {
+      widenNoticeShown = true;
+      toast(t('shaftWidened'));
+    }
     renderChrome();
     scheduleSave();
     return;
@@ -686,6 +721,11 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
   }
   if (msg.type === 'snapshot') {
     world.setSnapshot(msg.ants, msg.pheroIndex, msg.pheroValue, performance.now(), msg.pheroPainted);
+    lastAnts = msg.ants;
+    savedTick = msg.tick;
+    savedPheroIndex = Array.from(msg.pheroIndex);
+    savedPheroValue = Array.from(msg.pheroValue);
+    savedPheroPainted = Array.from(msg.pheroPainted);
     paintSupply = msg.paintSupply;
     paintMax = msg.paintMax;
     farFoodCollected = msg.farFoodCollected;
@@ -695,6 +735,7 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     el.ants.textContent = String(msg.ants.length / ANT_STRIDE);
     el.time.textContent = clock(msg.simSeconds);
     updateCard();
+    scheduleSave();
   }
 };
 
@@ -710,7 +751,20 @@ worker.postMessage({
   seed,
   dug: saved?.dug ?? [],
   queen: saved?.queen ?? null,
+  foodCollected: saved?.foodCollected ?? 0,
+  farFoodCollected: saved?.farFoodCollected ?? 0,
+  tick: saved?.tick ?? 0,
+  paintSupply: saved?.paintSupply ?? 120,
+  pheroIndex: saved?.pheroIndex ?? [],
+  pheroValue: saved?.pheroValue ?? [],
+  pheroPainted: saved?.pheroPainted ?? [],
 });
+if (saved) {
+  dugOnce = saved.dugOnce;
+  paintedOnce = saved.paintedOnce;
+  sawOverview = saved.sawOverview;
+  paintSupply = saved.paintSupply;
+}
 
 renderChrome();
 
@@ -884,6 +938,16 @@ const playtest = {
     renderChrome();
     return antId;
   },
+  followUnderground: () => {
+    const antId = world.undergroundAntId();
+    if (antId === null || !queen) return null;
+    following = true;
+    world.follow(antId);
+    world.setSmell(true);
+    world.hideHover();
+    renderChrome();
+    return antId;
+  },
   followNear: (x: number, z: number) => {
     const antId = world.antNear(x, z);
     if (antId === null || !queen) return null;
@@ -910,6 +974,68 @@ const playtest = {
     axis = nextAxis;
     el.clipRange.value = String(amount);
     renderChrome();
+  },
+  timeText: () => el.time.textContent ?? '',
+  paint: () => paintSupply,
+  guideHidden: () => el.guide.classList.contains('hidden'),
+  guideDone: () => [el.guide1, el.guide2, el.guide3, el.guide4].map((node) => node.classList.contains('done')),
+  saveNow: () => writeSaveNow(),
+  antList: () => {
+    if (!lastAnts) return [] as Array<{ id: number; x: number; y: number; z: number; slot: number; roll: number; pitch: number }>;
+    const rows = [];
+    for (let i = 0; i < lastAnts.length; i += ANT_STRIDE) {
+      rows.push({
+        id: lastAnts[i],
+        x: lastAnts[i + 1],
+        y: lastAnts[i + 2],
+        z: lastAnts[i + 3],
+        slot: lastAnts[i + 8],
+        roll: lastAnts[i + 9],
+        pitch: lastAnts[i + 10],
+      });
+    }
+    return rows;
+  },
+  tunnelMax: () => {
+    if (!lastAnts || !solid) return { max: 0, cell: null as null | [number, number, number] };
+    const counts = new Map<string, number>();
+    let max = 0;
+    let cell: [number, number, number] | null = null;
+    for (let i = 0; i < lastAnts.length; i += ANT_STRIDE) {
+      const x = Math.floor(lastAnts[i + 1]);
+      const y = Math.floor(lastAnts[i + 2]);
+      const z = Math.floor(lastAnts[i + 3]);
+      if (y >= SURFACE_Y) continue;
+      let exits = 0;
+      const walk = (cx: number, cy: number, cz: number) => {
+        if (cx < 0 || cz < 0 || cx >= WORLD_W || cz >= WORLD_D || cy < 0 || cy >= WORLD_H) return false;
+        if (cy > SURFACE_Y) return false;
+        return solid![cx + WORLD_W * (cy + WORLD_H * cz)] === 0;
+      };
+      if (walk(x + 1, y, z)) exits++;
+      if (walk(x - 1, y, z)) exits++;
+      if (walk(x, y, z + 1)) exits++;
+      if (walk(x, y, z - 1)) exits++;
+      if (exits > 2) continue;
+      const roomy = (nx: number, nz: number) => {
+        if (!walk(nx, y, nz)) return false;
+        let n = 0;
+        if (walk(nx + 1, y, nz)) n++;
+        if (walk(nx - 1, y, nz)) n++;
+        if (walk(nx, y, nz + 1)) n++;
+        if (walk(nx, y, nz - 1)) n++;
+        return n >= 3;
+      };
+      if (roomy(x + 1, z) || roomy(x - 1, z) || roomy(x, z + 1) || roomy(x, z - 1)) continue;
+      const key = `${x},${y},${z}`;
+      const next = (counts.get(key) ?? 0) + 1;
+      counts.set(key, next);
+      if (next > max) {
+        max = next;
+        cell = [x, y, z];
+      }
+    }
+    return { max, cell };
   },
 };
 
