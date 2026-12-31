@@ -827,6 +827,7 @@ export class Simulation {
   }
 
   private syncPosition(ant: AntState): void {
+    this.faceTravel(ant);
     const climbUp = ant.ny >= ant.cy;
     const a = this.poseIn(ant.cx, ant.cy, ant.cz, ant.slot, ant.yaw, climbUp);
     const b = this.poseIn(ant.nx, ant.ny, ant.nz, ant.nslot, ant.yaw, climbUp);
@@ -836,7 +837,18 @@ export class Simulation {
     ant.z = a.z + (b.z - a.z) * t;
     ant.roll = a.roll + (b.roll - a.roll) * t;
     ant.pitch = a.pitch + (b.pitch - a.pitch) * t;
-    ant.yaw = t < 0.5 ? a.yaw : b.yaw;
+  }
+
+  /** Ease the heading toward the current step so workers face where they walk. */
+  private faceTravel(ant: AntState): void {
+    const dx = ant.nx - ant.cx;
+    const dz = ant.nz - ant.cz;
+    if (dx === 0 && dz === 0) return;
+    const target = Math.atan2(dx, dz);
+    let diff = target - ant.yaw;
+    while (diff > Math.PI) diff -= Math.PI * 2;
+    while (diff < -Math.PI) diff += Math.PI * 2;
+    ant.yaw += diff * 0.45;
   }
 
   bodyPose(ant: AntState): BodyPose {
@@ -885,7 +897,7 @@ export class Simulation {
 
   /** Push overlapping bodies apart, then put anyone pushed into soil back in the cavity. */
   private separateAnts(): void {
-    for (let iter = 0; iter < 12; iter++) {
+    for (let iter = 0; iter < 16; iter++) {
       const queen = this.queenPose();
       if (queen) {
         for (const ant of this.ants) {
@@ -900,7 +912,7 @@ export class Simulation {
             dz = 0.02;
             dist = Math.hypot(dx, dz);
           }
-          const push = BODY_GAP_MIN - gap + 0.02;
+          const push = BODY_GAP_MIN - gap + 0.04;
           const ax = ant.x;
           const ay = ant.y;
           const az = ant.z;
@@ -955,6 +967,13 @@ export class Simulation {
             b.z = bz;
           }
         }
+      }
+      for (const ant of this.ants) {
+        if (this.tickCount < ant.emergeAt || !this.poseOutsideCavity(ant)) continue;
+        const cx = ant.cx + 0.5;
+        const cz = ant.cz + 0.5;
+        ant.x += (cx - ant.x) * 0.35;
+        ant.z += (cz - ant.z) * 0.35;
       }
     }
   }

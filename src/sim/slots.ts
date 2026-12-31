@@ -73,10 +73,9 @@ export function slotPose(
   if (!tunnel) {
     const col = slot % 2;
     const row = Math.floor(slot / 2);
-    // Face +X so the long body fits two abreast and two deep in one cell.
-    const ox = (col === 0 ? -1 : 1) * (WORKER_LENGTH / 2 + 0.012);
-    const oz = (row === 0 ? -1 : 1) * (WORKER_WIDTH / 2 + 0.02);
-    return { x: cx + ox, y: floorY, z: cz + oz, yaw: Math.PI / 2, roll: 0, pitch: 0, surface: SLOT_FLOOR };
+    const ox = (col === 0 ? -1 : 1) * (WORKER_WIDTH / 2 + 0.03);
+    const oz = (row === 0 ? -1 : 1) * (WORKER_WIDTH / 2 + 0.03);
+    return { x: cx + ox, y: floorY, z: cz + oz, yaw, roll: 0, pitch: 0, surface: SLOT_FLOOR };
   }
   if (slot <= 1) {
     const side = slot === 0 ? -1 : 1;

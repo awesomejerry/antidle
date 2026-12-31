@@ -26,6 +26,26 @@ describe('tunnel slots', () => {
     }
   });
 
+  it('faces each worker along its last movement delta', () => {
+    const sim = nest(21);
+    let checked = 0;
+    for (let tick = 0; tick < 200; tick++) {
+      sim.tick();
+      for (const ant of sim.ants) {
+        if (sim.tickCount < ant.emergeAt) continue;
+        const dx = ant.nx - ant.cx;
+        const dz = ant.nz - ant.cz;
+        if (dx === 0 && dz === 0) continue;
+        if (ant.t < 0.45) continue;
+        if (ant.cy < SURFACE_Y && sim.cellKind(ant.cx, ant.cy, ant.cz) === 'shaft') continue;
+        const align = (Math.sin(ant.yaw) * dx + Math.cos(ant.yaw) * dz) / Math.hypot(dx, dz);
+        expect(align).toBeGreaterThan(0.75);
+        checked++;
+      }
+    }
+    expect(checked).toBeGreaterThan(20);
+  });
+
   it('keeps seed 21 unpainted deliveries above the throughput floor', () => {
     const sim = nest(21);
     for (let tick = 0; tick < SIM_HZ * 180; tick++) sim.tick();
