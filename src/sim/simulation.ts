@@ -826,10 +826,40 @@ export class Simulation {
     return -1;
   }
 
+  private horizontalExits(x: number, y: number, z: number): number {
+    let exits = 0;
+    if (this.isWalkable(x + 1, y, z)) exits++;
+    if (this.isWalkable(x - 1, y, z)) exits++;
+    if (this.isWalkable(x, y, z + 1)) exits++;
+    if (this.isWalkable(x, y, z - 1)) exits++;
+    return exits;
+  }
+
+  /** One-wide corridors, shaft bottoms, and mouths still need opposite lanes. */
+  private narrowPassage(x: number, y: number, z: number): boolean {
+    if (y >= this.surfaceY) return false;
+    const kind = this.cellKind(x, y, z);
+    if (kind === 'tunnel' || kind === 'shaft') return true;
+    if (this.horizontalExits(x, y, z) > 2) return false;
+    // Shaft foot sits under the first climb cell and is labeled a chamber.
+    if (!this.hasFloor(x, y, z) && this.hasFloor(x, y - 1, z)) return true;
+    if (!this.hasFloor(x, y, z)) return false;
+    // Chamber corners touch two roomy cells. A corridor mouth touches one.
+    let roomyNeighbors = 0;
+    const roomy = (nx: number, nz: number) => {
+      if (!this.isWalkable(nx, y, nz)) return false;
+      return this.horizontalExits(nx, y, nz) >= 3;
+    };
+    if (roomy(x + 1, z)) roomyNeighbors++;
+    if (roomy(x - 1, z)) roomyNeighbors++;
+    if (roomy(x, z + 1)) roomyNeighbors++;
+    if (roomy(x, z - 1)) roomyNeighbors++;
+    return roomyNeighbors <= 1;
+  }
+
   /** In a narrow passage, each direction keeps its own slots so counterflow can pass. */
   laneSlot(x: number, y: number, z: number, ant: AntState): number {
-    const kind = this.cellKind(x, y, z);
-    if (kind !== 'tunnel' && kind !== 'shaft') return this.freeSlot(x, y, z, ant);
+    if (!this.narrowPassage(x, y, z)) return this.freeSlot(x, y, z, ant);
     const count = this.cellCap(x, y, z);
     const first = ant.carrying ? 1 : 0;
     for (let slot = first; slot < count; slot += 2) {
@@ -1144,7 +1174,7 @@ export class Simulation {
           // into a wide field of deposits.
           w *= 1 + this.pheromoneAt(x, y, z) * 2.4;
         } else if (d1 === d0) w *= 0.45;
-        else if (d1 === d0 + 1) w *= 0.16;
+        else if (d1 === d0 + 1) w *= ant.cy < this.surfaceY ? 0.04 : 0.16;
         else w *= 0.02;
       } else {
         if (hereP < 0.55 && ant.cy < this.surfaceY && dy > 0) w *= 7;
@@ -1182,6 +1212,31 @@ export class Simulation {
         }
       }
       options.push({ x, y, z, dx, dy, dz, w });
+    }
+
+    if (ant.cy < this.surfaceY && options.length > 0) {
+      if (ant.carrying) {
+        const d0 = this.homeDist(ant.cx, ant.cy, ant.cz);
+        const downhill = options.filter((option) => {
+          const d1 = this.homeDist(option.x, option.y, option.z);
+          return d0 >= 0 && d1 >= 0 && d1 < d0;
+        });
+        if (downhill.length > 0) {
+          options.length = 0;
+          options.push(...downhill);
+        }
+      } else {
+        const e0 = this.exitDist(ant.cx, ant.cy, ant.cz);
+        const towardExit = options.filter((option) => {
+          if (option.y >= this.surfaceY) return e0 === 0;
+          const e1 = this.exitDist(option.x, option.y, option.z);
+          return e0 >= 0 && e1 >= 0 && e1 < e0;
+        });
+        if (towardExit.length > 0) {
+          options.length = 0;
+          options.push(...towardExit);
+        }
+      }
     }
 
     this.moveDecisions++;
