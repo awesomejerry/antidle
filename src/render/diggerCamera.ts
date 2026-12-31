@@ -163,9 +163,15 @@ export function resolveDiggerCamera(
   world: VoxelWorld,
 ): DiggerCameraResult {
   if (firstPerson) {
+    const cx = Math.floor(pose.x) + 0.5;
+    const cz = Math.floor(pose.z) + 0.5;
     const eye = nudgeOpen(
       world,
-      { x: pose.x, y: pose.y + DIGGER_EYE, z: pose.z },
+      {
+        x: pose.x + (cx - pose.x) * 0.35,
+        y: pose.y + DIGGER_EYE,
+        z: pose.z + (cz - pose.z) * 0.35,
+      },
       FIRST_PERSON_RADIUS,
     );
     const target = lookFrom(eye, pose, 3);
@@ -194,10 +200,12 @@ export function resolveDiggerCamera(
   let desired: CameraVec;
   let reach = 2.6;
   if (space.shaft || (lookingDown && underground)) {
+    const cx = Math.floor(pose.x) + 0.5;
+    const cz = Math.floor(pose.z) + 0.5;
     desired = {
-      x: pose.x - fx * 0.08,
+      x: cx,
       y: pose.y + (lookingDown ? 2.45 : 1.95),
-      z: pose.z - fz * 0.08,
+      z: cz,
     };
     reach = lookingDown ? 2.1 : 2.4;
   } else if (space.tunnel) {
@@ -217,6 +225,13 @@ export function resolveDiggerCamera(
   }
 
   let resolved = marchClear(world, pivot, desired, CAMERA_RADIUS);
+  if (cameraSphereBlocked(world, resolved.x, resolved.y, resolved.z, CAMERA_RADIUS)) {
+    resolved = {
+      x: Math.floor(pose.x) + 0.5,
+      y: pose.y + 1.15,
+      z: Math.floor(pose.z) + 0.5,
+    };
+  }
   if (dist(resolved, pivot) < 0.9) {
     const overhead = marchClear(
       world,

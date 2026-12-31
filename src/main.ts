@@ -75,6 +75,12 @@ hud.innerHTML = `
     <p class="hint" id="hint"></p>
   </div>
   <div id="crosshair"></div>
+  <aside id="guide">
+    <p class="kicker" id="guide-title"></p>
+    <p id="guide-1"></p>
+    <p id="guide-2"></p>
+    <p id="guide-3"></p>
+  </aside>
   <div id="fps">— fps</div>
   <div id="hover-note"></div>
   <div id="toast"></div>
@@ -110,6 +116,11 @@ const el = {
   fps: must<HTMLElement>('#fps'),
   hover: must<HTMLElement>('#hover-note'),
   toast: must<HTMLElement>('#toast'),
+  guide: must<HTMLElement>('#guide'),
+  guideTitle: must<HTMLElement>('#guide-title'),
+  guide1: must<HTMLElement>('#guide-1'),
+  guide2: must<HTMLElement>('#guide-2'),
+  guide3: must<HTMLElement>('#guide-3'),
 };
 
 const world = new WorldView(canvas);
@@ -136,6 +147,9 @@ let saveTimer = 0;
 let toastTimer = 0;
 let lastDigAt = 0;
 let lastBedrock = '';
+let dugOnce = false;
+let pointerWasLocked = false;
+let playClimb = false;
 let frames = 0;
 let fpsMark = performance.now();
 let lastStep = performance.now();
@@ -237,6 +251,14 @@ function renderChrome(): void {
   el.hint.textContent = t(
     following ? 'hintFollow' : viewMode === 'orbit' ? 'hintOrbit' : mode === 'queen' ? 'hintQueen' : 'hintDigger',
   );
+  el.guideTitle.textContent = t('guideTitle');
+  el.guide1.textContent = t('guide1');
+  el.guide2.textContent = t('guide2');
+  el.guide3.textContent = t('guide3');
+  el.guide1.classList.toggle('done', dugOnce);
+  el.guide2.classList.toggle('done', queen !== null);
+  el.guide3.classList.toggle('done', viewMode === 'orbit' && queen !== null);
+  el.guide.classList.toggle('hidden', queen !== null && viewMode === 'orbit');
   document.body.classList.toggle('mode-digger', viewMode === 'digger' && !following);
   document.body.classList.toggle('mode-orbit', viewMode === 'orbit' && !following);
   document.body.classList.toggle('mode-queen', mode === 'queen' && viewMode === 'digger' && !following);
@@ -471,19 +493,22 @@ window.addEventListener('mousemove', (event) => {
 });
 
 document.addEventListener('pointerlockchange', () => {
-  document.body.classList.toggle('pointer-lock', document.pointerLockElement === canvas);
+  pointerWasLocked = document.pointerLockElement === canvas;
+  document.body.classList.toggle('pointer-lock', pointerWasLocked);
+  if (!pointerWasLocked) digHeld = false;
 });
 
 window.addEventListener('mousedown', (event) => {
   if (viewMode !== 'digger' || event.button !== 0 || hudTarget(event.target)) return;
-  if (mode === 'queen') placeFromAim();
-  else digHeld = true;
   if (document.pointerLockElement !== canvas) {
     const lock = canvas.requestPointerLock();
     if (lock && typeof (lock as Promise<void>).catch === 'function') {
       void (lock as Promise<void>).catch(() => undefined);
     }
+    return;
   }
+  if (mode === 'queen') placeFromAim();
+  else digHeld = true;
 });
 
 window.addEventListener('mouseup', () => {
@@ -514,10 +539,20 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     seed = msg.seed;
     solid = msg.solid;
     queen = msg.queen ? { x: msg.queen[0], y: msg.queen[1], z: msg.queen[2] } : null;
+    dugOnce = queen !== null;
+    if (!dugOnce) {
+      for (let i = 0; i < solid.length; i++) {
+        const y = Math.floor(i / WORLD_W) % WORLD_H;
+        if (y > 0 && y < SURFACE_Y && solid[i] === 0) {
+          dugOnce = true;
+          break;
+        }
+      }
+    }
     world.setSolid(msg.solid);
     world.setQueen(queen);
     const voxels = voxelWorld();
-    if (voxels) pose = spawnDigger(voxels, SURFACE_Y);
+    if (voxels) pose = spawnDigger(voxels, SURFACE_Y, queen);
     loading.classList.add('hidden');
     el.food.textContent = String(msg.foodCollected);
     el.ants.textContent = queen ? '50' : '0';
@@ -525,7 +560,9 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     return;
   }
   if (msg.type === 'digResult') {
+    if (msg.cells.length > 0) dugOnce = true;
     world.applyDig(msg.cells);
+    renderChrome();
     scheduleSave();
     return;
   }
@@ -536,13 +573,11 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     }
     queen = { x: msg.x, y: msg.y, z: msg.z };
     world.setQueen(queen);
-    world.markHoverOccupied();
+    world.hideHover();
+    showQueenHover(null);
     el.ants.textContent = '50';
-    if (mode === 'queen') {
-      el.hover.textContent = t('reject_occupied');
-      el.hover.classList.add('show', 'bad');
-      el.hover.classList.remove('ok');
-    }
+    mode = 'dig';
+    toast(t('queenPlaced'));
     renderChrome();
     scheduleSave();
     return;
@@ -587,7 +622,7 @@ function steerDigger(now: number): void {
     const strafe = (held.has('KeyD') ? 1 : 0) - (held.has('KeyA') ? 1 : 0);
     pose = stepDigger(
       pose,
-      { forward, strafe, jump: jumpQueued, climb: held.has('Space') },
+      { forward, strafe, jump: jumpQueued, climb: held.has('Space') || playClimb },
       dt,
       voxels,
     );
@@ -683,6 +718,9 @@ const playtest = {
     worker.postMessage({ type: 'dig', x: x + 0.5, y: y + 0.5, z: z + 0.5, radius: DIG_BLOCK_RADIUS });
   },
   placeQueen: () => placeFromAim(),
+  holdClimb: (on: boolean) => {
+    playClimb = on;
+  },
   climbFor: (seconds: number) => {
     const voxels = voxelWorld();
     if (!pose || !voxels) return;
@@ -699,9 +737,21 @@ const playtest = {
   ants: () => Number(el.ants.textContent ?? '0'),
   fps: () => el.fps.textContent ?? '',
   queen: () => queen,
+  dugOnce: () => dugOnce,
+  mode: () => mode,
   camera: () => world.cameraPose(),
   frameView: (tx: number, ty: number, tz: number, cx: number, cy: number, cz: number) => {
     world.frameView(tx, ty, tz, cx, cy, cz);
+  },
+  followCarrier: () => {
+    const antId = world.carryingAntId() ?? world.surfaceAntId() ?? world.firstAntId();
+    if (antId === null || !queen) return null;
+    following = true;
+    world.follow(antId);
+    world.setSmell(true);
+    world.hideHover();
+    renderChrome();
+    return antId;
   },
   followAnt: (id?: number) => {
     const antId = id ?? world.surfaceAntId() ?? world.firstAntId();
