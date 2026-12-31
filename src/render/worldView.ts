@@ -1625,15 +1625,10 @@ export class WorldView {
     };
   }
 
-  private viewScale(x: number, y: number, z: number): number {
+  private viewScale(_x: number, y: number, _z: number): number {
+    // Draw at the mesh size the separation pass spaces for, including the surface.
     if (y < SURFACE_Y) return 1;
-    if (this.followId !== null) return 1.32;
-    const dist = Math.hypot(this.camera.position.x - x, this.camera.position.y - y, this.camera.position.z - z);
-    if (this.pilot) {
-      if (dist < 5.5) return 1;
-      return Math.min(1.38, 1 + (dist - 5.5) * 0.035);
-    }
-    return Math.min(2.05, Math.max(1.28, 1.12 + dist * 0.018));
+    return 1;
   }
 
   private writeAnts(_now: number, alpha: number): void {
