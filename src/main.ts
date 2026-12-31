@@ -339,8 +339,11 @@ function updateCard(): void {
 
 function scheduleSave(): void {
   if (!ready || !solid) return;
-  window.clearTimeout(saveTimer);
+  // Snapshots arrive faster than the debounce, so a pending save must be
+  // allowed to finish. Otherwise the food count never reaches storage.
+  if (saveTimer) return;
   saveTimer = window.setTimeout(() => {
+    saveTimer = 0;
     if (!solid) return;
     writeSave({
       version: SAVE_VERSION,
@@ -351,6 +354,8 @@ function scheduleSave(): void {
       surfaceY: SURFACE_Y,
       dug: dugFromSolid(solid),
       queen: queen ? [queen.x, queen.y, queen.z] : null,
+      foodCollected: Number(el.food.textContent ?? '0'),
+      farFoodCollected,
     });
   }, 400);
 }
@@ -695,6 +700,7 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
     el.ants.textContent = String(msg.ants.length / ANT_STRIDE);
     el.time.textContent = clock(msg.simSeconds);
     updateCard();
+    scheduleSave();
   }
 };
 
@@ -710,6 +716,8 @@ worker.postMessage({
   seed,
   dug: saved?.dug ?? [],
   queen: saved?.queen ?? null,
+  foodCollected: saved?.foodCollected ?? 0,
+  farFoodCollected: saved?.farFoodCollected ?? 0,
 });
 
 renderChrome();

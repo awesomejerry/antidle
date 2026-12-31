@@ -73,7 +73,6 @@ import {
   WORLD_D,
   WORLD_H,
   WORLD_W,
-  PHERO_CAP,
   farFoodCell,
   foodCell,
 } from '../sim/constants';

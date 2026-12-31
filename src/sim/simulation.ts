@@ -175,6 +175,11 @@ export class Simulation {
     return this.painted[this.index(x, y, z)];
   }
 
+  restoreFood(foodCollected: number, farFoodCollected: number): void {
+    this.foodCollected = Math.max(0, Math.floor(foodCollected));
+    this.farFoodCollected = Math.min(this.foodCollected, Math.max(0, Math.floor(farFoodCollected)));
+  }
+
   pheromoneSum(): number {
     let s = 0;
     for (let i = 0; i < this.phero.length; i++) s += this.phero[i];

@@ -1,7 +1,14 @@
 import type { QueenReject } from './simulation';
 
 export type InMsg =
-  | { type: 'init'; seed: number; dug: number[]; queen: [number, number, number] | null }
+  | {
+      type: 'init';
+      seed: number;
+      dug: number[];
+      queen: [number, number, number] | null;
+      foodCollected?: number;
+      farFoodCollected?: number;
+    }
   | { type: 'dig'; x: number; y: number; z: number; radius: number }
   | { type: 'placeQueen'; x: number; y: number; z: number }
   | { type: 'paint'; cells: Array<[number, number, number]>; stroke: number }
