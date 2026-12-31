@@ -1099,9 +1099,19 @@ export class WorldView {
     this.headSpot.target.updateMatrixWorld();
     this.caveFill.position.set(pose.x, lookingDown ? pose.y - 2.4 : pose.y + 0.35, pose.z);
     if (this.scene.fog instanceof Fog) {
-      this.scene.fog.color.set(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
-      this.scene.fog.near = underground > 0.4 ? 11 : 55;
-      this.scene.fog.far = underground > 0.4 ? 32 : 120;
+      // A one-cell cavity does not close the marching-cubes shell, so rays can
+      // escape to the surface and sky. Underground fog ends before that leak.
+      if (pose.y < SURFACE_Y - 0.2) {
+        this.scene.fog.color.set(0x070403);
+        this.scene.fog.near = 1.1;
+        this.scene.fog.far = 3.4;
+        this.scene.background = new Color(0x070403);
+      } else {
+        this.scene.fog.color.set(0xb7d6ee);
+        this.scene.fog.near = 55;
+        this.scene.fog.far = 120;
+        this.scene.background = new Color(0xb7d6ee);
+      }
     }
   }
 
