@@ -715,10 +715,16 @@ export class Simulation {
       let w = 1;
       if (x === ant.px && y === ant.py && z === ant.pz) w = 0.08;
       const occ = this.crowdAt(x, y, z);
-      if (occ >= 1) w *= 0.55;
-      if (occ >= 2) w *= 0.28;
-      if (occ >= 3) w *= 0.12;
-      if (occ >= 4) w *= 0.04;
+      if (ant.carrying) {
+        // Carriers may queue on the trail. Pushing them sideways is what
+        // painted a wide scent field around the entrance.
+        if (occ >= 4) w *= 0.45;
+      } else {
+        if (occ >= 1) w *= 0.55;
+        if (occ >= 2) w *= 0.28;
+        if (occ >= 3) w *= 0.12;
+        if (occ >= 4) w *= 0.04;
+      }
       if (ant.carrying) {
         if (this.hasFloor(x, y, z)) w *= 2.4;
         else w *= 0.4;
@@ -726,8 +732,12 @@ export class Simulation {
         const d0 = this.homeDist(ant.cx, ant.cy, ant.cz);
         const d1 = this.homeDist(x, y, z);
         if (d0 < 0 || d1 < 0) w *= 0.15;
-        else if (d1 < d0) w *= 8;
-        else if (d1 === d0) w *= 0.45;
+        else if (d1 < d0) {
+          w *= 8;
+          // Returning workers reuse the existing trail instead of fanning out
+          // into a wide field of deposits.
+          w *= 1 + this.pheromoneAt(x, y, z) * 2.4;
+        } else if (d1 === d0) w *= 0.45;
         else if (d1 === d0 + 1) w *= 0.16;
         else w *= 0.02;
       } else {

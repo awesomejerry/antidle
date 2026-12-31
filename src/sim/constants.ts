@@ -16,9 +16,9 @@ export const DIG_RADIUS = 1.55;
 export const PHERO_DEPOSIT = 34;
 export const PHERO_CAP = 90;
 /** Fraction of a cell's pheromone shared with walkable neighbors per tick. */
-export const PHERO_DIFFUSION = 0.012;
-/** Multiplicative loss per tick after diffusion. ~15s half-life at 10 Hz. */
-export const PHERO_EVAP = 0.0045;
+export const PHERO_DIFFUSION = 0.0035;
+/** Multiplicative loss per tick after diffusion. Faster than before so a trail stays a band. */
+export const PHERO_EVAP = 0.008;
 /** Weight multiplier is `1 + pheromone * PHERO_FOLLOW`. */
 export const PHERO_FOLLOW = 0.28;
 export const FOOD_SENSE = 5.5;

@@ -1657,8 +1657,8 @@ export class WorldView {
         const mixPaint = total <= 0.001 ? 0 : paintN / total;
         const hueMix = mixPaint < 0.18 ? 0 : mixPaint > 0.62 ? 1 : (mixPaint - 0.18) / 0.44;
         const glow = Math.min(0.68, total * (this.smell ? 1.15 : 0.92));
-        const floor = this.smell ? 0.04 : 0.015;
-        const alpha = total < floor ? 0 : Math.min(1, (total - floor) / 0.16) * (this.smell ? 0.8 : 0.64);
+        const floor = this.smell ? 0.08 : 0.12;
+        const alpha = total < floor ? 0 : Math.min(1, (total - floor) / 0.22) * (this.smell ? 0.8 : 0.7);
         dst[o] = Math.round((0.28 + (1.0 - 0.28) * hueMix) * glow * 255);
         dst[o + 1] = Math.round((0.95 + (0.52 - 0.95) * hueMix) * glow * 255);
         dst[o + 2] = Math.round((0.32 + (0.08 - 0.32) * hueMix) * glow * 255);
@@ -1678,12 +1678,16 @@ export class WorldView {
       const value = this.pheroValue[i];
       if (value < threshold) continue;
       const painted = i < this.pheroPainted.length ? this.pheroPainted[i] : 0;
+      // Low concentrations stay invisible so a trail reads as a band, not a field.
+      if (value < 7 && painted < 7) continue;
       field.set(this.pheroIndex[i], { value, painted });
       const index = this.pheroIndex[i];
       const x = index % WORLD_W;
       const y = Math.floor(index / WORLD_W) % WORLD_H;
       const z = Math.floor(index / (WORLD_W * WORLD_H));
       if (y !== SURFACE_Y) continue;
+      // The shaft mouth has no floor. Painting scent there reads as a square patch.
+      if (!this.hasFloor(x, y, z)) continue;
       const ant = Math.max(0, value - painted);
       const o = (x + z * WORLD_W) * 4;
       this.pheroTexData[o] = Math.min(255, Math.round(scentDisplay(ant) * 255));
