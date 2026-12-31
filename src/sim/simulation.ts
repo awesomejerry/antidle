@@ -754,6 +754,9 @@ export class Simulation {
         const sx = x + dx;
         const sz = z + dz;
         if (!this.isWalkable(sx, y, sz) || !this.hasFloor(sx, y, sz)) continue;
+        // Keep the entrance corridor clear. A waiting worker in a one-wide
+        // mouth occupies the only outbound slots and stalls the colony.
+        if (this.narrowPassage(sx, y, sz)) continue;
         spots.push({ x: sx, y, z: sz });
       }
     }
@@ -1225,17 +1228,18 @@ export class Simulation {
           options.length = 0;
           options.push(...downhill);
         }
-      } else {
-        const e0 = this.exitDist(ant.cx, ant.cy, ant.cz);
-        const towardExit = options.filter((option) => {
-          if (option.y >= this.surfaceY) return e0 === 0;
-          const e1 = this.exitDist(option.x, option.y, option.z);
-          return e0 >= 0 && e1 >= 0 && e1 < e0;
-        });
-        if (towardExit.length > 0) {
-          options.length = 0;
-          options.push(...towardExit);
-        }
+      }
+    }
+    if (!ant.carrying && ant.cy < this.surfaceY && options.length > 0) {
+      const e0 = this.exitDist(ant.cx, ant.cy, ant.cz);
+      const towardExit = options.filter((option) => {
+        if (option.y >= this.surfaceY) return e0 === 0;
+        const e1 = this.exitDist(option.x, option.y, option.z);
+        return e0 >= 0 && e1 >= 0 && e1 < e0;
+      });
+      if (towardExit.length > 0) {
+        options.length = 0;
+        options.push(...towardExit);
       }
     }
 
