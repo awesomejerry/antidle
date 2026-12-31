@@ -68,11 +68,12 @@ import {
   WORLD_D,
   WORLD_H,
   WORLD_W,
+  farFoodCell,
   foodCell,
 } from '../sim/constants';
 
 const CHUNK = 8;
-const PHERO_MAX = 7000;
+const PHERO_MAX = 14000;
 const ANT_MAX = 64;
 const VOID_MAX = 2048;
 
@@ -162,10 +163,10 @@ function makeScentTexture(): CanvasTexture {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('no 2d context');
   const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  gradient.addColorStop(0, 'rgba(255,255,255,0.55)');
-  gradient.addColorStop(0.18, 'rgba(255,255,255,0.32)');
-  gradient.addColorStop(0.42, 'rgba(255,255,255,0.12)');
-  gradient.addColorStop(0.7, 'rgba(255,255,255,0.03)');
+  gradient.addColorStop(0, 'rgba(255,255,255,0.42)');
+  gradient.addColorStop(0.22, 'rgba(255,255,255,0.28)');
+  gradient.addColorStop(0.48, 'rgba(255,255,255,0.14)');
+  gradient.addColorStop(0.74, 'rgba(255,255,255,0.05)');
   gradient.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, size, size);
@@ -248,8 +249,11 @@ export class WorldView {
   private debrisClock = 0;
   private pheroIndex: Uint32Array<ArrayBufferLike> = new Uint32Array();
   private pheroValue: Float32Array<ArrayBufferLike> = new Float32Array();
+  private pheroPainted: Float32Array<ArrayBufferLike> = new Float32Array();
   private pheroDirty = false;
   private readonly food = foodCell(WORLD_W, WORLD_D, SURFACE_Y);
+  private readonly farFood = farFoodCell(WORLD_W, WORLD_D, SURFACE_Y);
+  private readonly paintPreview: Mesh;
   private disposed = false;
 
   constructor(canvas: HTMLCanvasElement) {
@@ -326,7 +330,23 @@ export class WorldView {
 
     this.addLights();
     this.addGround();
-    this.addFood();
+    this.addFood(this.food, 0xc4372e, 0xffe08a);
+    this.addFood(this.farFood, 0x6a4ad4, 0xc9b6ff);
+    this.paintPreview = new Mesh(
+      new RingGeometry(0.42, 0.72, 28),
+      new MeshBasicMaterial({
+        color: 0xffc46a,
+        side: DoubleSide,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        clippingPlanes: this.clipPlanes,
+      }),
+    );
+    this.paintPreview.rotation.x = -Math.PI / 2;
+    this.paintPreview.visible = false;
+    this.paintPreview.renderOrder = 5;
+    this.scene.add(this.paintPreview);
 
     const worker = createWorkerRig();
     this.workerMouth = worker.mouth;
@@ -581,6 +601,7 @@ export class WorldView {
     pheroIndex: Uint32Array<ArrayBufferLike>,
     pheroValue: Float32Array<ArrayBufferLike>,
     now: number,
+    pheroPainted: Float32Array<ArrayBufferLike> = new Float32Array(),
   ): void {
     const interval = this.snapTime === 0 ? 100 : Math.min(250, Math.max(16, now - this.snapTime));
     this.snapInterval = interval;
@@ -633,6 +654,7 @@ export class WorldView {
     }
     this.pheroIndex = pheroIndex;
     this.pheroValue = pheroValue;
+    this.pheroPainted = pheroPainted;
     this.pheroDirty = true;
   }
 
@@ -1208,13 +1230,17 @@ export class WorldView {
     this.scene.add(blob);
   }
 
-  private addFood(): void {
-    const groupOrigin = new Vector3(this.food.x + 0.5, SURFACE_Y, this.food.z + 0.5);
+  private addFood(
+    cell: { x: number; y: number; z: number },
+    berryColor: number,
+    ringColor: number,
+  ): void {
+    const groupOrigin = new Vector3(cell.x + 0.5, SURFACE_Y, cell.z + 0.5);
     const berryMat = new MeshStandardMaterial({
-      color: 0xc4372e,
+      color: berryColor,
       roughness: 0.42,
-      emissive: 0x4a120e,
-      emissiveIntensity: 0.45,
+      emissive: berryColor,
+      emissiveIntensity: 0.28,
       clippingPlanes: this.clipPlanes,
     });
     const berry = new Mesh(new SphereGeometry(0.42, 16, 12), berryMat);
@@ -1232,7 +1258,7 @@ export class WorldView {
     const ring = new Mesh(
       new RingGeometry(0.7, 0.95, 28),
       new MeshBasicMaterial({
-        color: 0xffe08a,
+        color: ringColor,
         side: DoubleSide,
         transparent: true,
         opacity: 0.95,
@@ -1261,6 +1287,8 @@ export class WorldView {
 
   private touchClipping(): void {
     const materials: Material[] = [this.soilMat, this.antMat, this.queenMat, this.foodMat, this.pheroMat];
+    const previewMat = this.paintPreview.material;
+    if (!Array.isArray(previewMat)) previewMat.needsUpdate = true;
     for (const material of materials) material.needsUpdate = true;
     for (const mesh of [this.brush, this.queenBox, this.queenEdge, this.queenMark]) {
       const material = mesh.material;
@@ -1497,11 +1525,51 @@ export class WorldView {
     if (this.antMesh.instanceColor) this.antMesh.instanceColor.needsUpdate = true;
   }
 
+  setPaintPreview(cell: { x: number; y: number; z: number } | null): void {
+    if (!cell) {
+      this.paintPreview.visible = false;
+      return;
+    }
+    this.paintPreview.position.set(cell.x + 0.5, cell.y + 0.08, cell.z + 0.5);
+    this.paintPreview.visible = true;
+  }
+
+  /** Walkable floor under the cursor, including a shaft mouth and tunnel floors. */
+  paintCell(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
+    const hit = this.raycast(clientX, clientY);
+    if (!hit) return null;
+    const x = Math.floor(hit.point.x);
+    const z = Math.floor(hit.point.z);
+    if (x < 0 || z < 0 || x >= WORLD_W || z >= WORLD_D) return null;
+    const prefer = Math.min(SURFACE_Y, Math.max(1, Math.floor(hit.point.y + 0.08)));
+    const candidates = [prefer, prefer + 1, prefer - 1, SURFACE_Y];
+    for (const y of candidates) {
+      if (y < 1 || y > SURFACE_Y) continue;
+      if (this.isSolid(x, y, z)) continue;
+      if (y < SURFACE_Y && !this.hasFloor(x, y, z)) continue;
+      if (this.clipPlanes.length > 0) {
+        const point = new Vector3(x + 0.5, y + 0.2, z + 0.5);
+        if (this.plane.distanceToPoint(point) < -0.02) continue;
+      }
+      return { x, y, z };
+    }
+    return null;
+  }
+
   private writePheromone(): void {
-    const threshold = this.smell ? 1.1 : 2.0;
-    const boost = this.smell ? 1.28 : 1;
+    const threshold = this.smell ? 0.7 : 1.35;
+    const boost = this.smell ? 1.18 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
+    const field = new Map<number, { value: number; painted: number }>();
+    for (let i = 0; i < count; i++) {
+      const value = this.pheroValue[i];
+      if (value < threshold) continue;
+      field.set(this.pheroIndex[i], {
+        value,
+        painted: i < this.pheroPainted.length ? this.pheroPainted[i] : 0,
+      });
+    }
     const push = (
       px: number,
       py: number,
@@ -1525,31 +1593,58 @@ export class WorldView {
       n += 1;
       return true;
     };
-    for (let i = 0; i < count && n < PHERO_MAX; i++) {
-      const value = this.pheroValue[i];
-      if (value < threshold) continue;
-      const index = this.pheroIndex[i];
-      const x = index % WORLD_W;
-      const y = Math.floor(index / WORLD_W) % WORLD_H;
-      const z = index / (WORLD_W * WORLD_H);
-      const cx = x + 0.5;
-      const cz = Math.floor(z) + 0.5;
-      const fade = Math.min(1, value / 48) ** 0.55;
-      const width = (0.92 + 0.78 * fade) * boost;
-      const r = Math.min(0.42, (0.18 + 0.2 * fade) * boost);
-      const g = Math.min(0.46, (0.28 + 0.16 * fade) * boost);
-      const b = Math.min(0.12, 0.05 * fade);
-      const onFloor = this.hasFloor(x, y, Math.floor(z));
+    const shade = (value: number, painted: number): { r: number; g: number; b: number; width: number } => {
+      const fade = Math.min(1, value / 56) ** 0.62;
+      const mix = Math.min(1, painted / Math.max(0.001, value));
+      // Ant trails stay lime. Painted scent shifts toward amber so the two read apart.
+      const r = Math.min(0.4, (0.14 + 0.16 * fade + 0.2 * mix) * boost);
+      const g = Math.min(0.42, (0.26 + 0.14 * fade - 0.04 * mix) * boost);
+      const b = Math.min(0.16, (0.04 + 0.08 * mix) * fade);
+      const width = (1.28 + 0.7 * fade) * boost;
+      return { r, g, b, width };
+    };
+    const drawFloor = (
+      x: number,
+      y: number,
+      z: number,
+      px: number,
+      pz: number,
+      value: number,
+      painted: number,
+      scale: number,
+    ): boolean => {
+      const tone = shade(value, painted);
+      const onFloor = this.hasFloor(x, y, z) || y === SURFACE_Y;
       if (onFloor) {
-        if (!push(cx, y + 0.34, cz, -Math.PI / 2, 0, width, width, r, g, b)) break;
+        if (!push(px, y + 0.32, pz, -Math.PI / 2, 0, tone.width * scale, tone.width * scale, tone.r, tone.g, tone.b)) {
+          return false;
+        }
       }
       if (y < SURFACE_Y) {
-        const height = 0.55 + 0.7 * fade;
-        const mid = y + 0.5;
-        const ur = Math.min(0.4, r * 1.15);
-        const ug = Math.min(0.44, g * 1.1);
-        if (!push(cx, mid, cz, 0, 0, width * 0.8, height, ur, ug, b)) break;
-        if (!push(cx, mid, cz, 0, Math.PI / 2, width * 0.8, height, ur, ug, b)) break;
+        const height = 0.62 + 0.55 * Math.min(1, value / 56);
+        if (!push(px, y + 0.5, pz, 0, 0, tone.width * 0.72 * scale, height, tone.r, tone.g, tone.b)) return false;
+        if (!push(px, y + 0.5, pz, 0, Math.PI / 2, tone.width * 0.72 * scale, height, tone.r, tone.g, tone.b)) {
+          return false;
+        }
+      }
+      return true;
+    };
+    for (const [index, cell] of field) {
+      const x = index % WORLD_W;
+      const y = Math.floor(index / WORLD_W) % WORLD_H;
+      const z = Math.floor(index / (WORLD_W * WORLD_H));
+      if (!drawFloor(x, y, z, x + 0.5, z + 0.5, cell.value, cell.painted, 1)) break;
+      const east = field.get(index + 1);
+      if (east && x + 1 < WORLD_W) {
+        const value = (cell.value + east.value) * 0.5;
+        const painted = (cell.painted + east.painted) * 0.5;
+        if (!drawFloor(x, y, z, x + 1, z + 0.5, value, painted, 0.92)) break;
+      }
+      const south = field.get(index + WORLD_W * WORLD_H);
+      if (south && z + 1 < WORLD_D) {
+        const value = (cell.value + south.value) * 0.5;
+        const painted = (cell.painted + south.painted) * 0.5;
+        if (!drawFloor(x, y, z, x + 0.5, z + 1, value, painted, 0.92)) break;
       }
     }
     this.pheroMesh.count = n;
