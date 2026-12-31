@@ -214,6 +214,7 @@ export class WorldView {
   private clipAxis: 'x' | 'y' | 'z' = 'y';
   private clipCut = 0;
   private readonly soilMeshes: Mesh[] = [];
+  private shellMesh: Mesh | null = null;
   private readonly antMesh: InstancedMesh;
   private readonly foodMesh: InstancedMesh;
   private readonly pheroMesh: InstancedMesh;
@@ -318,9 +319,7 @@ export class WorldView {
       clippingPlanes: this.clipPlanes,
     });
     this.antMat = createWorkerMaterial();
-    this.antMat.clippingPlanes = this.clipPlanes;
     this.queenMat = createQueenMaterial();
-    this.queenMat.clippingPlanes = this.clipPlanes;
     this.foodMat = new MeshStandardMaterial({
       color: 0xc4372e,
       roughness: 0.4,
@@ -611,6 +610,7 @@ export class WorldView {
   setSolid(solid: Uint8Array<ArrayBufferLike>): void {
     this.solid = solid;
     this.rebuildAll();
+    this.rebuildInnerShell();
     this.syncSectionVoids();
   }
 
@@ -619,6 +619,7 @@ export class WorldView {
       if (index >= 0 && index < this.solid.length) this.solid[index] = 0;
     }
     this.rebuildCells(cells);
+    this.rebuildInnerShell();
     this.syncSectionVoids();
     this.burstDebris(cells);
   }
@@ -853,6 +854,19 @@ export class WorldView {
     return best;
   }
 
+  undergroundAntId(): number | null {
+    let best: number | null = null;
+    let bestY = Infinity;
+    for (const ghost of this.ghosts.values()) {
+      if (!ghost.emerged || ghost.toY >= SURFACE_Y - 1.2) continue;
+      if (ghost.toY < bestY) {
+        bestY = ghost.toY;
+        best = ghost.id;
+      }
+    }
+    return best;
+  }
+
   firstAntId(): number | null {
     const first = this.ghosts.keys().next();
     return first.done ? null : first.value;
@@ -1058,7 +1072,7 @@ export class WorldView {
   private setCaveLight(
     pose: { x: number; y: number; z: number; yaw: number; pitch: number } | null,
   ): void {
-    if (!pose || !this.pilot) {
+    if (!pose || (!this.pilot && this.followId === null)) {
       this.headlamp.intensity = 0;
       this.headSpot.intensity = 0;
       this.caveFill.intensity = 0;
@@ -1099,19 +1113,10 @@ export class WorldView {
     this.headSpot.target.updateMatrixWorld();
     this.caveFill.position.set(pose.x, lookingDown ? pose.y - 2.4 : pose.y + 0.35, pose.z);
     if (this.scene.fog instanceof Fog) {
-      // A one-cell cavity does not close the marching-cubes shell, so rays can
-      // escape to the surface and sky. Underground fog ends before that leak.
-      if (pose.y < SURFACE_Y - 0.2) {
-        this.scene.fog.color.set(0x070403);
-        this.scene.fog.near = 1.1;
-        this.scene.fog.far = 3.4;
-        this.scene.background = new Color(0x070403);
-      } else {
-        this.scene.fog.color.set(0xb7d6ee);
-        this.scene.fog.near = 55;
-        this.scene.fog.far = 120;
-        this.scene.background = new Color(0xb7d6ee);
-      }
+      this.scene.fog.color.set(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
+      this.scene.fog.near = underground > 0.4 ? 11 : 55;
+      this.scene.fog.far = underground > 0.4 ? 32 : 120;
+      this.scene.background = new Color(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
     }
   }
 
@@ -1253,7 +1258,12 @@ export class WorldView {
     else if (this.followId !== null) {
       this.digger.visible = false;
       this.diggerShadow.visible = false;
-      this.setCaveLight(null);
+      const ghost = this.ghosts.get(this.followId);
+      if (ghost && ghost.toY < SURFACE_Y - 0.2) {
+        this.setCaveLight({ x: ghost.toX, y: ghost.toY, z: ghost.toZ, yaw: ghost.toYaw, pitch: 0 });
+      } else {
+        this.setCaveLight(null);
+      }
       this.updateFollow(alpha);
     } else {
       this.digger.visible = false;
@@ -1439,6 +1449,59 @@ export class WorldView {
     this.voidMesh.count = count;
     this.voidMesh.visible = count > 0;
     this.voidMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  /** Dark faces on the inside of dug cells, so a one-cell cavity stays closed. */
+  private rebuildInnerShell(): void {
+    const positions: number[] = [];
+    const pushQuad = (
+      ax: number, ay: number, az: number,
+      bx: number, by: number, bz: number,
+      cx: number, cy: number, cz: number,
+      dx: number, dy: number, dz: number,
+    ): void => {
+      positions.push(ax, ay, az, bx, by, bz, cx, cy, cz, ax, ay, az, cx, cy, cz, dx, dy, dz);
+    };
+    for (let z = 0; z < WORLD_D; z++) {
+      for (let y = 1; y < SURFACE_Y; y++) {
+        for (let x = 0; x < WORLD_W; x++) {
+          if (this.isSolid(x, y, z)) continue;
+          // Overlap neighboring faces so the cavity corners stay closed.
+          const x0 = x - 0.02;
+          const x1 = x + 1.02;
+          const y0 = y - 0.02;
+          const y1 = y + 1.02;
+          const z0 = z - 0.02;
+          const z1 = z + 1.02;
+          if (this.isSolid(x - 1, y, z) || x === 0) pushQuad(x, y0, z0, x, y1, z0, x, y1, z1, x, y0, z1);
+          if (this.isSolid(x + 1, y, z) || x === WORLD_W - 1) pushQuad(x + 1, y0, z1, x + 1, y1, z1, x + 1, y1, z0, x + 1, y0, z0);
+          if (this.isSolid(x, y - 1, z)) pushQuad(x0, y, z1, x1, y, z1, x1, y, z0, x0, y, z0);
+          if (this.isSolid(x, y + 1, z)) pushQuad(x0, y + 1, z0, x1, y + 1, z0, x1, y + 1, z1, x0, y + 1, z1);
+          if (this.isSolid(x, y, z - 1) || z === 0) pushQuad(x1, y0, z, x1, y1, z, x0, y1, z, x0, y0, z);
+          if (this.isSolid(x, y, z + 1) || z === WORLD_D - 1) pushQuad(x0, y0, z + 1, x0, y1, z + 1, x1, y1, z + 1, x1, y0, z + 1);
+        }
+      }
+    }
+    const geometry = new BufferGeometry();
+    geometry.setAttribute('position', new BufferAttribute(Float32Array.from(positions), 3));
+    geometry.computeVertexNormals();
+    if (!this.shellMesh) {
+      this.shellMesh = new Mesh(
+        geometry,
+        new MeshStandardMaterial({
+          color: 0x3a2418,
+          roughness: 1,
+          metalness: 0,
+          side: DoubleSide,
+          clippingPlanes: this.clipPlanes,
+        }),
+      );
+      this.shellMesh.renderOrder = 1;
+      this.scene.add(this.shellMesh);
+    } else {
+      this.shellMesh.geometry.dispose();
+      this.shellMesh.geometry = geometry;
+    }
   }
 
   private hasFloor(x: number, y: number, z: number): boolean {
@@ -1791,7 +1854,7 @@ export class WorldView {
     const back = underground ? 1.25 : 2.15;
     const up = underground ? 0.52 : 1.32;
     const desired = body.clone().addScaledVector(forward, -back).add(new Vector3(0, up, 0));
-    const resolved = this.pullCameraClear(body, desired, underground ? 0.8 : 1.45, true);
+    const resolved = this.pullCameraClear(body, desired, underground ? 0.8 : 1.45, !underground);
     const tooClose = resolved.distanceTo(body) < (underground ? 0.85 : 1.7);
     if (
       tooClose ||
@@ -1803,10 +1866,23 @@ export class WorldView {
         .clone()
         .addScaledVector(forward, underground ? -0.7 : -1.35)
         .add(new Vector3(0, underground ? 0.85 : 1.85, 0));
-      resolved.copy(this.pullCameraClear(body, lifted, underground ? 0.7 : 1.5, true));
+      resolved.copy(this.pullCameraClear(body, lifted, underground ? 0.7 : 1.5, !underground));
     }
     if (this.cameraBlocked(resolved) || resolved.distanceTo(body) < (underground ? 0.7 : 1.55)) {
-      resolved.copy(body).addScaledVector(forward, -1.2).add(new Vector3(0, underground ? 1.1 : 1.7, 0));
+      resolved.copy(body).addScaledVector(forward, underground ? -0.55 : -1.2).add(new Vector3(0, underground ? 0.28 : 1.7, 0));
+    }
+    if (underground) {
+      // A one-cell tunnel roof is less than a cell above the worker. Lifting the
+      // lens through that roof is what showed the surface.
+      const ceiling = Math.floor(pose.y) + 0.86;
+      if (resolved.y > ceiling) resolved.y = ceiling;
+      if (resolved.y < Math.floor(pose.y) + 0.12) resolved.y = Math.floor(pose.y) + 0.12;
+      if (this.cameraBlocked(resolved) || cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.08)) {
+        const backX = pose.x - Math.sin(pose.yaw) * 0.35;
+        const backZ = pose.z - Math.cos(pose.yaw) * 0.35;
+        resolved.set(backX, Math.floor(pose.y) + 0.42, backZ);
+        if (this.cameraBlocked(resolved)) resolved.set(pose.x, Math.floor(pose.y) + 0.42, pose.z);
+      }
     }
     if (!underground && resolved.y < SURFACE_Y + 0.7) resolved.y = SURFACE_Y + 0.7;
     // Lock onto the worker every frame so the lens cannot lag onto empty ground.
