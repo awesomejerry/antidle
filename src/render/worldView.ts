@@ -109,6 +109,7 @@ interface Ghost {
   reason: number;
   alive: boolean;
   phase: number;
+  emerged: boolean;
 }
 
 function chunkOfOrigin(origin: number): number {
@@ -140,14 +141,13 @@ function makeVoidTexture(): CanvasTexture {
   canvas.height = size;
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('no 2d context');
-  ctx.fillStyle = '#120c09';
-  ctx.fillRect(0, 0, size, size);
-  ctx.strokeStyle = '#f0c36a';
-  ctx.lineWidth = 5;
-  ctx.strokeRect(3.5, 3.5, size - 7, size - 7);
-  ctx.strokeStyle = '#ffe7a8';
-  ctx.lineWidth = 2;
-  ctx.strokeRect(6, 6, size - 12, size - 12);
+  ctx.clearRect(0, 0, size, size);
+  ctx.strokeStyle = 'rgba(240, 195, 106, 0.92)';
+  ctx.lineWidth = 4;
+  ctx.strokeRect(4, 4, size - 8, size - 8);
+  ctx.strokeStyle = 'rgba(255, 231, 168, 0.7)';
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(8, 8, size - 16, size - 16);
   const texture = new CanvasTexture(canvas);
   texture.colorSpace = LinearSRGBColorSpace;
   texture.needsUpdate = true;
@@ -162,10 +162,10 @@ function makeScentTexture(): CanvasTexture {
   const ctx = canvas.getContext('2d');
   if (!ctx) throw new Error('no 2d context');
   const gradient = ctx.createRadialGradient(size / 2, size / 2, 0, size / 2, size / 2, size / 2);
-  gradient.addColorStop(0, 'rgba(255,255,255,1)');
-  gradient.addColorStop(0.12, 'rgba(255,255,255,0.82)');
-  gradient.addColorStop(0.3, 'rgba(255,255,255,0.28)');
-  gradient.addColorStop(0.55, 'rgba(255,255,255,0.06)');
+  gradient.addColorStop(0, 'rgba(255,255,255,0.55)');
+  gradient.addColorStop(0.18, 'rgba(255,255,255,0.32)');
+  gradient.addColorStop(0.42, 'rgba(255,255,255,0.12)');
+  gradient.addColorStop(0.7, 'rgba(255,255,255,0.03)');
   gradient.addColorStop(1, 'rgba(255,255,255,0)');
   ctx.fillStyle = gradient;
   ctx.fillRect(0, 0, size, size);
@@ -223,6 +223,7 @@ export class WorldView {
   private pilot = false;
   private pilotFirst = false;
   private pilotMoving = false;
+  private pilotClimbing = false;
   private pilotPose: { x: number; y: number; z: number; yaw: number; pitch: number } | null = null;
   private lastCamera: DiggerCameraResult | null = null;
   private cameraReady = false;
@@ -238,8 +239,13 @@ export class WorldView {
   private snapInterval = 100;
   private smell = false;
   private followId: number | null = null;
-  private followReady = false;
   private queenBaseY = 0;
+  private queenPresent = false;
+  private readonly debris: InstancedMesh;
+  private readonly debrisLife = new Float32Array(48);
+  private readonly debrisVel = new Float32Array(48 * 3);
+  private debrisCursor = 0;
+  private debrisClock = 0;
   private pheroIndex: Uint32Array<ArrayBufferLike> = new Uint32Array();
   private pheroValue: Float32Array<ArrayBufferLike> = new Float32Array();
   private pheroDirty = false;
@@ -307,6 +313,7 @@ export class WorldView {
       map: makeScentTexture(),
       color: 0xffffff,
       transparent: true,
+      opacity: 0.42,
       depthWrite: false,
       blending: AdditiveBlending,
       toneMapped: false,
@@ -354,9 +361,9 @@ export class WorldView {
     this.scene.add(this.queen);
     this.queenLight = new PointLight(0xffc56a, 0, 7, 2);
     this.scene.add(this.queenLight);
-    this.headlamp = new PointLight(0xffe2b0, 0, 16, 1.15);
+    this.headlamp = new PointLight(0xffe2b0, 0, 11, 1.8);
     this.scene.add(this.headlamp);
-    this.headSpot = new SpotLight(0xfff0cc, 0, 18, 0.78, 0.32, 1.05);
+    this.headSpot = new SpotLight(0xfff0cc, 0, 14, 0.62, 0.55, 1.7);
     this.headSpot.target.position.set(0, 0, 1);
     this.scene.add(this.headSpot);
     this.scene.add(this.headSpot.target);
@@ -425,6 +432,7 @@ export class WorldView {
         map: makeVoidTexture(),
         color: 0xffffff,
         transparent: true,
+        opacity: 0.85,
         depthWrite: false,
         toneMapped: false,
         side: DoubleSide,
@@ -439,6 +447,15 @@ export class WorldView {
     this.voidMesh.renderOrder = 4;
     this.voidMesh.visible = false;
     this.scene.add(this.voidMesh);
+
+    this.debris = new InstancedMesh(
+      new BoxGeometry(0.08, 0.06, 0.07),
+      new MeshBasicMaterial({ color: 0x6b4428 }),
+      48,
+    );
+    this.debris.count = 0;
+    this.debris.frustumCulled = false;
+    this.scene.add(this.debris);
 
     this.digger = this.makeDigger();
     this.digger.visible = false;
@@ -539,14 +556,18 @@ export class WorldView {
     }
     this.rebuildCells(cells);
     this.syncSectionVoids();
+    this.burstDebris(cells);
   }
 
   setQueen(cell: HoverCell | null): void {
     if (!cell) {
+      this.queenPresent = false;
       this.queen.visible = false;
       this.queenLight.intensity = 0;
       return;
     }
+    this.queenPresent = true;
+    this.hideQueenPreview();
     const y = this.hasFloor(cell.x, cell.y, cell.z) ? cell.y + 0.04 : cell.y + 0.2;
     this.queenBaseY = y;
     this.queen.position.set(cell.x + 0.5, y, cell.z + 0.5);
@@ -587,6 +608,7 @@ export class WorldView {
           reason: ants[i + 6],
           alive: true,
           phase: id * 1.618,
+          emerged: ants[i + 7] > 0.5,
         };
         this.ghosts.set(id, ghost);
       } else {
@@ -602,6 +624,7 @@ export class WorldView {
         ghost.toYaw = yaw;
         ghost.carrying = ants[i + 5] > 0.5;
         ghost.reason = ants[i + 6];
+        ghost.emerged = ants[i + 7] > 0.5;
         ghost.alive = true;
       }
     }
@@ -616,6 +639,7 @@ export class WorldView {
   setSmell(on: boolean): void {
     if (this.smell === on) return;
     this.smell = on;
+    this.pheroMat.opacity = on ? 0.62 : 0.42;
     this.soilMat.color.set(on ? 0xc8c0b8 : 0xffffff);
     this.antMat.emissive.set(on ? 0x6a3018 : 0x1c0c08);
     this.antMat.emissiveIntensity = on ? 0.42 : 0.12;
@@ -684,11 +708,13 @@ export class WorldView {
     pilot: boolean,
     firstPerson: boolean,
     moving: boolean,
+    climbing = false,
   ): void {
     this.pilotPose = pose;
     this.pilot = pilot;
     this.pilotFirst = firstPerson;
     this.pilotMoving = moving;
+    this.pilotClimbing = climbing;
     if (pilot) this.controls.enabled = false;
   }
 
@@ -748,6 +774,16 @@ export class WorldView {
   firstAntId(): number | null {
     const first = this.ghosts.keys().next();
     return first.done ? null : first.value;
+  }
+
+  carryingAntId(): number | null {
+    for (const ghost of this.ghosts.values()) {
+      if (ghost.carrying && ghost.toY >= SURFACE_Y - 0.05) return ghost.id;
+    }
+    for (const ghost of this.ghosts.values()) {
+      if (ghost.carrying) return ghost.id;
+    }
+    return null;
   }
 
   surfaceAntId(): number | null {
@@ -852,7 +888,7 @@ export class WorldView {
     lamp.position.set(0, 0.52, 0.28);
     this.diggerMats.push(lamp.material as MeshStandardMaterial);
     group.add(abdomen, thorax, head, glass, helm, pack, lamp);
-    group.scale.setScalar(1.18);
+    group.scale.setScalar(1.42);
     const legs: Array<[number, number]> = [
       [-1, -0.1],
       [1, -0.1],
@@ -885,7 +921,7 @@ export class WorldView {
     pose: { x: number; y: number; z: number; yaw: number; pitch: number },
     firstPerson: boolean,
   ): void {
-    const resolved = resolveDiggerCamera(pose, firstPerson, this.voxelWorld());
+    const resolved = resolveDiggerCamera(pose, firstPerson, this.voxelWorld(), this.pilotClimbing);
     this.lastCamera = resolved;
     this.camera.near = resolved.near;
     this.camera.fov = resolved.fov;
@@ -905,6 +941,21 @@ export class WorldView {
     }
     if (cameraSphereBlocked(this.voxelWorld(), this.camera.position.x, this.camera.position.y, this.camera.position.z, 0.08)) {
       this.camera.position.copy(target);
+    }
+    const camCellSolid = this.isSolid(
+      Math.floor(this.camera.position.x),
+      Math.floor(this.camera.position.y),
+      Math.floor(this.camera.position.z),
+    );
+    if (
+      camCellSolid ||
+      cameraSphereBlocked(this.voxelWorld(), this.camera.position.x, this.camera.position.y, this.camera.position.z, 0.08)
+    ) {
+      const cx = Math.floor(pose.x) + 0.5;
+      const cz = Math.floor(pose.z) + 0.5;
+      let cy = pose.y + 0.72;
+      while (cy > pose.y + 0.4 && this.isSolid(Math.floor(cx), Math.floor(cy), Math.floor(cz))) cy -= 0.15;
+      this.camera.position.set(cx, cy, cz);
     }
     this.camera.lookAt(resolved.lookX, resolved.lookY, resolved.lookZ);
     this.setDiggerFade(firstPerson ? 1 : resolved.fade);
@@ -937,22 +988,34 @@ export class WorldView {
         this.scene.fog.far = 120;
       }
       this.scene.background = new Color(0xb7d6ee);
+      this.renderer.toneMappingExposure = 1.05;
       return;
     }
     const underground = Math.min(1, Math.max(0, (SURFACE_Y - 0.15 - pose.y) / 1.4));
-    this.ambient.intensity = 0.48 - underground * 0.3;
-    this.hemi.intensity = 0.72 - underground * 0.46;
-    this.headlamp.intensity = 1.6 + underground * 5.6;
-    this.headSpot.intensity = 1.2 + underground * 8.0;
-    this.caveFill.intensity = 0.18 + underground * 0.85;
+    const lookingDown = pose.pitch < -0.85;
+    this.ambient.intensity = lookingDown ? 0.2 : 0.34 - underground * 0.08;
+    this.hemi.intensity = lookingDown ? 0.22 : 0.42 - underground * 0.12;
+    this.headlamp.intensity = lookingDown ? 0.22 + underground * 0.15 : 1.15 + underground * 2.0;
+    this.headSpot.intensity = lookingDown ? 3.4 + underground * 6.2 : 0.8 + underground * 2.4;
+    this.headSpot.angle = lookingDown ? 0.46 : 0.62;
+    this.headSpot.penumbra = lookingDown ? 0.34 : 0.55;
+    this.headSpot.decay = lookingDown ? 0.95 : 1.7;
+    this.headSpot.distance = lookingDown ? 12 : 14;
+    this.caveFill.intensity = lookingDown ? 1.55 + underground * 1.2 : 0.22 + underground * 0.45;
+    this.caveFill.distance = lookingDown ? 6.2 : 6;
+    this.renderer.toneMappingExposure = lookingDown ? 1.16 : 1.02 - underground * 0.06;
     const lookX = Math.sin(pose.yaw) * Math.cos(pose.pitch);
     const lookY = Math.sin(pose.pitch);
     const lookZ = Math.cos(pose.yaw) * Math.cos(pose.pitch);
     this.headlamp.position.set(pose.x + lookX * 0.18, pose.y + 0.52, pose.z + lookZ * 0.18);
-    this.headSpot.position.set(pose.x + lookX * 0.12, pose.y + 0.54, pose.z + lookZ * 0.12);
-    this.headSpot.target.position.set(pose.x + lookX * 4, pose.y + 0.54 + lookY * 4, pose.z + lookZ * 4);
+    this.headSpot.position.set(pose.x + lookX * 0.06, pose.y + (lookingDown ? 0.48 : 0.54), pose.z + lookZ * 0.06);
+    this.headSpot.target.position.set(
+      pose.x + lookX * (lookingDown ? 0.15 : 4),
+      lookingDown ? pose.y - 3.4 : pose.y + 0.54 + lookY * 4,
+      pose.z + lookZ * (lookingDown ? 0.15 : 4),
+    );
     this.headSpot.target.updateMatrixWorld();
-    this.caveFill.position.set(pose.x, pose.y + 0.35, pose.z);
+    this.caveFill.position.set(pose.x, lookingDown ? pose.y - 2.4 : pose.y + 0.35, pose.z);
     if (this.scene.fog instanceof Fog) {
       this.scene.fog.color.set(underground > 0.4 ? 0x2a1c14 : 0xb7d6ee);
       this.scene.fog.near = underground > 0.4 ? 11 : 55;
@@ -962,8 +1025,8 @@ export class WorldView {
 
   follow(id: number | null): void {
     this.followId = id;
-    this.followReady = false;
-    this.camera.near = id === null ? 0.08 : 0.03;
+    this.camera.near = id === null ? 0.08 : 0.04;
+    this.camera.fov = id === null ? 42 : 50;
     this.camera.updateProjectionMatrix();
     this.controls.enabled = id === null;
     if (id === null) {
@@ -1074,11 +1137,19 @@ export class WorldView {
     this.antMat.antUniforms.uTime.value = seconds;
     this.queenMat.antUniforms.uTime.value = seconds;
     this.writeAnts(now, alpha);
-    if (this.queen.visible) {
-      this.queen.rotation.y = Math.sin(now * 0.00035) * 0.22;
-      this.queen.rotation.z = Math.sin(now * 0.0016) * 0.03;
-      this.queen.position.y = this.queenBaseY + Math.sin(now * 0.0024) * 0.01;
+    if (this.queen.visible || this.queenPresent) {
+      const close =
+        this.pilot &&
+        this.pilotFirst &&
+        this.camera.position.distanceTo(this.queen.position) < 1.15;
+      this.queen.visible = this.queenPresent && !close;
+      if (this.queen.visible) {
+        this.queen.rotation.y = Math.sin(now * 0.00035) * 0.22;
+        this.queen.rotation.z = Math.sin(now * 0.0016) * 0.03;
+        this.queen.position.y = this.queenBaseY + Math.sin(now * 0.0024) * 0.01;
+      }
     }
+    this.stepDebris(now);
     if (this.pilotPose) {
       const bob = this.pilot && this.pilotMoving ? Math.sin(now * 0.014) * 0.025 : 0;
       this.digger.position.set(this.pilotPose.x, this.pilotPose.y + bob, this.pilotPose.z);
@@ -1088,9 +1159,13 @@ export class WorldView {
     }
     if (this.pilot && this.pilotPose) this.updateDiggerCamera(this.pilotPose, this.pilotFirst);
     else if (this.followId !== null) {
+      this.digger.visible = false;
+      this.diggerShadow.visible = false;
       this.setCaveLight(null);
       this.updateFollow(alpha);
     } else {
+      this.digger.visible = false;
+      this.diggerShadow.visible = false;
       this.setCaveLight(null);
       this.controls.enabled = true;
       this.controls.update();
@@ -1363,7 +1438,7 @@ export class WorldView {
   }
 
   private viewScale(x: number, y: number, z: number): number {
-    if (this.followId !== null) return 1.22;
+    if (this.followId !== null) return 1.32;
     const dist = Math.hypot(this.camera.position.x - x, this.camera.position.y - y, this.camera.position.z - z);
     if (this.pilot) {
       if (dist < 5.5) return 1;
@@ -1379,8 +1454,16 @@ export class WorldView {
     const gaitMove = this.gaitMove.array as Float32Array;
     for (const ghost of this.ghosts.values()) {
       if (n >= ANT_MAX) break;
+      if (!ghost.emerged) continue;
       const pose = this.pose(ghost, alpha);
       const followed = ghost.id === this.followId;
+      const camDist = Math.hypot(
+        this.camera.position.x - pose.x,
+        this.camera.position.y - pose.y,
+        this.camera.position.z - pose.z,
+      );
+      // Near the lens, workers hide so the nest view stays readable.
+      if (!followed && camDist < (this.followId !== null ? 1.7 : 0.95)) continue;
       const travel = Math.hypot(ghost.toX - ghost.fromX, ghost.toY - ghost.fromY, ghost.toZ - ghost.fromZ);
       const moving = Math.min(1, travel / 0.07);
       const scale = this.viewScale(pose.x, pose.y, pose.z) * (followed ? 1.06 : 1) * (ghost.carrying ? 1.03 : 1);
@@ -1415,8 +1498,8 @@ export class WorldView {
   }
 
   private writePheromone(): void {
-    const threshold = this.smell ? 0.8 : 1.6;
-    const boost = this.smell ? 1.15 : 1;
+    const threshold = this.smell ? 1.1 : 2.0;
+    const boost = this.smell ? 1.28 : 1;
     let n = 0;
     const count = Math.min(this.pheroIndex.length, this.pheroValue.length);
     const push = (
@@ -1451,11 +1534,11 @@ export class WorldView {
       const z = index / (WORLD_W * WORLD_H);
       const cx = x + 0.5;
       const cz = Math.floor(z) + 0.5;
-      const fade = Math.min(1, value / 36) ** 0.5;
-      const width = (1.15 + 1.85 * fade) * boost;
-      const r = (0.4 + 0.55 * fade) * boost;
-      const g = (0.62 + 0.38 * fade) * boost;
-      const b = 0.12 * fade;
+      const fade = Math.min(1, value / 48) ** 0.55;
+      const width = (0.92 + 0.78 * fade) * boost;
+      const r = Math.min(0.42, (0.18 + 0.2 * fade) * boost);
+      const g = Math.min(0.46, (0.28 + 0.16 * fade) * boost);
+      const b = Math.min(0.12, 0.05 * fade);
       const onFloor = this.hasFloor(x, y, Math.floor(z));
       if (onFloor) {
         if (!push(cx, y + 0.34, cz, -Math.PI / 2, 0, width, width, r, g, b)) break;
@@ -1463,8 +1546,8 @@ export class WorldView {
       if (y < SURFACE_Y) {
         const height = 0.55 + 0.7 * fade;
         const mid = y + 0.5;
-        const ur = Math.min(1, r * 1.45);
-        const ug = Math.min(1, g * 1.35);
+        const ur = Math.min(0.4, r * 1.15);
+        const ug = Math.min(0.44, g * 1.1);
         if (!push(cx, mid, cz, 0, 0, width * 0.8, height, ur, ug, b)) break;
         if (!push(cx, mid, cz, 0, Math.PI / 2, width * 0.8, height, ur, ug, b)) break;
       }
@@ -1480,28 +1563,32 @@ export class WorldView {
     const pose = this.pose(ghost, alpha);
     const forward = new Vector3(Math.sin(pose.yaw), 0, Math.cos(pose.yaw));
     const underground = pose.y < SURFACE_Y - 0.2;
-    const body = new Vector3(pose.x, pose.y + 0.16, pose.z);
-    const back = underground ? 1.45 : 2.15;
-    const up = underground ? 0.5 : 1.15;
+    const body = new Vector3(pose.x, pose.y + 0.14, pose.z);
+    // Close enough that the worker reads, high enough that the trail around it stays in frame.
+    const back = underground ? 1.25 : 2.15;
+    const up = underground ? 0.52 : 1.32;
     const desired = body.clone().addScaledVector(forward, -back).add(new Vector3(0, up, 0));
-    const resolved = this.pullCameraClear(body, desired, underground ? 1.2 : 2.1, !underground);
-    if (cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.12)) {
-      resolved.copy(body).addScaledVector(forward, -0.62).add(new Vector3(0, 0.38, 0));
+    const resolved = this.pullCameraClear(body, desired, underground ? 0.8 : 1.45, true);
+    const tooClose = resolved.distanceTo(body) < (underground ? 0.85 : 1.7);
+    if (
+      tooClose ||
+      resolved.distanceTo(body) > 3.4 ||
+      this.cameraBlocked(resolved) ||
+      cameraSphereBlocked(this.voxelWorld(), resolved.x, resolved.y, resolved.z, 0.12)
+    ) {
+      const lifted = body
+        .clone()
+        .addScaledVector(forward, underground ? -0.7 : -1.35)
+        .add(new Vector3(0, underground ? 0.85 : 1.85, 0));
+      resolved.copy(this.pullCameraClear(body, lifted, underground ? 0.7 : 1.5, true));
     }
-    const look = body.clone().addScaledVector(forward, underground ? 0.7 : 0.95).add(new Vector3(0, 0.12, 0));
-    if (!this.followReady) {
-      this.camera.position.copy(resolved);
-      this.look.copy(look);
-      this.followReady = true;
-    } else {
-      const gap = this.camera.position.distanceTo(resolved);
-      if (gap > 1.2 || this.cameraBlocked(this.camera.position.clone().lerp(resolved, 0.35))) {
-        this.camera.position.copy(resolved);
-      } else {
-        this.camera.position.lerp(resolved, 0.35);
-      }
-      this.look.lerp(look, 0.28);
+    if (this.cameraBlocked(resolved) || resolved.distanceTo(body) < (underground ? 0.7 : 1.55)) {
+      resolved.copy(body).addScaledVector(forward, -1.2).add(new Vector3(0, underground ? 1.1 : 1.7, 0));
     }
+    if (!underground && resolved.y < SURFACE_Y + 0.7) resolved.y = SURFACE_Y + 0.7;
+    // Lock onto the worker every frame so the lens cannot lag onto empty ground.
+    this.camera.position.copy(resolved);
+    this.look.copy(body).addScaledVector(forward, 0.28);
     this.camera.lookAt(this.look);
   }
 
@@ -1551,5 +1638,55 @@ export class WorldView {
       }
     }
     return false;
+  }
+
+  private burstDebris(cells: number[]): void {
+    for (const index of cells) {
+      const x = (index % WORLD_W) + 0.5;
+      const y = Math.floor(index / WORLD_W) % WORLD_H + 0.5;
+      const z = Math.floor(index / (WORLD_W * WORLD_H)) + 0.5;
+      for (let k = 0; k < 4; k++) {
+        const i = this.debrisCursor % 48;
+        this.debrisCursor += 1;
+        this.debrisLife[i] = 0.55;
+        this.debrisVel[i * 3] = ((i * 17) % 10) / 10 - 0.5;
+        this.debrisVel[i * 3 + 1] = 0.8 + ((i * 13) % 7) / 10;
+        this.debrisVel[i * 3 + 2] = ((i * 11) % 10) / 10 - 0.5;
+        this.dummy.position.set(x, y, z);
+        this.dummy.rotation.set(0.2 * k, 0.4 * i, 0.1);
+        this.dummy.scale.setScalar(1);
+        this.dummy.updateMatrix();
+        this.debris.setMatrixAt(i, this.dummy.matrix);
+      }
+    }
+    this.debris.count = 48;
+    this.debris.instanceMatrix.needsUpdate = true;
+  }
+
+  private stepDebris(now: number): void {
+    const dt = this.debrisClock === 0 ? 0.016 : Math.min(0.05, (now - this.debrisClock) / 1000);
+    this.debrisClock = now;
+    let live = 0;
+    for (let i = 0; i < 48; i++) {
+      if (this.debrisLife[i] <= 0) {
+        this.dummy.scale.setScalar(0);
+        this.dummy.updateMatrix();
+        this.debris.setMatrixAt(i, this.dummy.matrix);
+        continue;
+      }
+      this.debrisLife[i] -= dt;
+      this.debris.getMatrixAt(i, this.dummy.matrix);
+      this.dummy.position.setFromMatrixPosition(this.dummy.matrix);
+      this.dummy.position.x += this.debrisVel[i * 3] * dt;
+      this.dummy.position.y += this.debrisVel[i * 3 + 1] * dt;
+      this.dummy.position.z += this.debrisVel[i * 3 + 2] * dt;
+      this.debrisVel[i * 3 + 1] -= 6 * dt;
+      this.dummy.scale.setScalar(Math.max(0.05, this.debrisLife[i] * 1.6));
+      this.dummy.updateMatrix();
+      this.debris.setMatrixAt(i, this.dummy.matrix);
+      live += 1;
+    }
+    this.debris.visible = live > 0;
+    this.debris.instanceMatrix.needsUpdate = true;
   }
 }

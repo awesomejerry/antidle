@@ -35,6 +35,15 @@ function input(partial: Partial<DiggerInput>): DiggerInput {
 }
 
 describe('digger collision', () => {
+  it('does not spawn inside the queen after a shaft is dug on the start cell', () => {
+    const world = soil();
+    for (let y = 6; y < SURFACE_Y; y++) clear(world, 16, y, 16);
+    const pose = spawnDigger(world, SURFACE_Y, { x: 16, y: 6, z: 16 });
+    expect(pose.y).toBeGreaterThanOrEqual(SURFACE_Y - 0.05);
+    expect(Math.hypot(pose.x - 16.5, pose.z - 16.5)).toBeGreaterThan(0.6);
+    expect(Math.floor(pose.x) === 16 && Math.floor(pose.z) === 16 && pose.y < 7.2).toBe(false);
+  });
+
   it('stands on the surface and does not fall through it', () => {
     const world = soil();
     let pose = spawnDigger(world, SURFACE_Y);
@@ -135,6 +144,31 @@ describe('aimed digging', () => {
     expect(aim.y).toBe(5);
   });
 
+  it('looking ahead from a shaft floor targets the walkable wall cell, not the head-height cell', () => {
+    const world = soil();
+    for (let y = 7; y < SURFACE_Y; y++) clear(world, 16, y, 16);
+    const pose: DiggerPose = {
+      x: 16.5,
+      y: 7,
+      z: 16.5,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      pitch: 0,
+    };
+    const aim = aimDig(pose, world);
+    expect(aim.ok).toBe(true);
+    expect(aim).toMatchObject({ x: 16, y: 7, z: 17 });
+    clear(world, aim.x, aim.y, aim.z);
+    let next = { ...pose, z: 17.35 };
+    for (let i = 0; i < 20; i++) next = stepDigger(next, input({ forward: 0 }), 1 / 60, world);
+    expect(next.z).toBeGreaterThan(17.1);
+    expect(next.y).toBeGreaterThan(6.9);
+    expect(next.y).toBeLessThan(7.2);
+    expect(world.solid[16 + WORLD_W * (7 + WORLD_H * 17)]).toBe(0);
+  });
+
   it('looking forward hits the next wall and ignores soil past reach', () => {
     const world = soil();
     clear(world, 16, 10, 16);
@@ -231,6 +265,27 @@ describe('shaft climbing', () => {
     };
     for (let i = 0; i < 150; i++) pose = stepDigger(pose, input({ forward: 1 }), 1 / 60, world);
     expect(pose.y).toBeGreaterThan(8.5);
+  });
+
+  it('holding climb slips past an overhang instead of hanging under it', () => {
+    const world = soil();
+    for (let y = 4; y < SURFACE_Y; y++) clear(world, 16, y, 16);
+    // Open a side pocket so a climb can slip past the lip.
+    for (let y = 8; y <= 10; y++) clear(world, 17, y, 16);
+    // Lip over the shaft: the head hits this cell while the body is still below the rim.
+    world.solid[16 + WORLD_W * (9 + WORLD_H * 16)] = 1;
+    let pose: DiggerPose = {
+      x: 16.5,
+      y: 7.4,
+      z: 16.5,
+      vx: 0,
+      vy: 0,
+      vz: 0,
+      yaw: 0,
+      pitch: 0,
+    };
+    for (let i = 0; i < 240; i++) pose = stepDigger(pose, input({ climb: true }), 1 / 60, world);
+    expect(pose.y).toBeGreaterThan(8.4);
   });
 
   it('return to surface puts the digger back on the grass above the shaft', () => {

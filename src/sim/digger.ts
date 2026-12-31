@@ -192,7 +192,44 @@ function stepOnce(pose: DiggerPose, input: DiggerInput, dt: number, world: Voxel
   y = vertical.y;
   if (landed || bumped) vy = 0;
 
+  // An overhang can pin the head while climbing. Step sideways into open air
+  // so the body can keep rising instead of hanging under the lip.
+  const headBlocked = collisionSolid(world, Math.floor(x), Math.floor(y + DIGGER_HEIGHT + 0.02), Math.floor(z));
+  if (bumped && climbing && headBlocked) {
+    const nudged = nudgePastOverhang(world, x, y, z);
+    x = nudged.x;
+    y = nudged.y;
+    z = nudged.z;
+    if (nudged.y > vertical.y + 1e-4) vy = CLIMB_SPEED;
+  }
+
   return { ...pose, x, y, z, vx: wishX, vz: wishZ, vy };
+}
+
+function nudgePastOverhang(
+  world: VoxelWorld,
+  x: number,
+  y: number,
+  z: number,
+): { x: number; y: number; z: number } {
+  const offsets: Array<[number, number]> = [];
+  for (const dist of [0.18, 0.34, 0.52, 0.7, 0.88, 1.05]) {
+    offsets.push([dist, 0], [-dist, 0], [0, dist], [0, -dist], [dist, dist], [dist, -dist], [-dist, dist], [-dist, -dist]);
+  }
+  const ix = Math.floor(x);
+  const iz = Math.floor(z);
+  for (const [dx, dz] of [[1, 0], [-1, 0], [0, 1], [0, -1]] as Array<[number, number]>) {
+    offsets.push([ix + dx + 0.5 - x, iz + dz + 0.5 - z]);
+  }
+  let best = { x, y, z };
+  for (const [dx, dz] of offsets) {
+    const nx = x + dx;
+    const nz = z + dz;
+    if (overlaps(world, nx, y, nz)) continue;
+    const rise = slide(world, nx, y, nz, 0, 0.28, 0);
+    if (rise.y > best.y + 0.01) best = { x: nx, y: rise.y, z: nz };
+  }
+  return best;
 }
 
 /** When a climb clears the rim of a shaft, step onto neighboring solid ground. */
@@ -351,11 +388,45 @@ export function aimDig(pose: DiggerPose, world: VoxelWorld, ray?: AimRay): DigAi
     (x, y, z) => digSolid(world, x, y, z),
   );
   const none: DigAim = { ok: false, x: 0, y: 0, z: 0, nx: 0, ny: 0, nz: 0, dist: 0, reason: 'none' };
+  const tunnel = undergroundTunnelAim(pose, world);
+  if (tunnel) return tunnel;
   if (!hit) return none;
   const distEye = Math.hypot(hit.x + 0.5 - pose.x, hit.y + 0.5 - (pose.y + DIGGER_EYE), hit.z + 0.5 - pose.z);
   if (distEye > DIGGER_REACH) return none;
   if (hit.y === 0) return { ...hit, ok: false, reason: 'bedrock' };
   return { ...hit, ok: true, reason: null };
+}
+
+/**
+ * At the bottom of a shaft the eye sits near the top of the cell, so a level
+ * look hits the wall at head height. Prefer the solid cell at foot level so
+ * one dig opens a passage the digger can walk into.
+ */
+function undergroundTunnelAim(pose: DiggerPose, world: VoxelWorld): DigAim | null {
+  if (pose.y >= SURFACE_Y - 0.05) return null;
+  if (Math.abs(pose.pitch) > 0.55) return null;
+  const standY = Math.max(1, Math.floor(pose.y + 0.08));
+  const flat = Math.hypot(Math.sin(pose.yaw), Math.cos(pose.yaw));
+  if (flat < 1e-4) return null;
+  const fx = Math.sin(pose.yaw);
+  const fz = Math.cos(pose.yaw);
+  const hereX = Math.floor(pose.x);
+  const hereZ = Math.floor(pose.z);
+  for (let dist = 0.45; dist <= DIGGER_REACH; dist += 0.28) {
+    const tx = Math.floor(pose.x + fx * dist);
+    const tz = Math.floor(pose.z + fz * dist);
+    if (tx === hereX && tz === hereZ) continue;
+    if (!digSolid(world, tx, standY, tz)) continue;
+    const distEye = Math.hypot(tx + 0.5 - pose.x, standY + 0.5 - (pose.y + DIGGER_EYE), tz + 0.5 - pose.z);
+    if (distEye > DIGGER_REACH) return null;
+    if (standY === 0) {
+      return { ok: false, x: tx, y: 0, z: tz, nx: 0, ny: 1, nz: 0, dist: distEye, reason: 'bedrock' };
+    }
+    const nx = tx === hereX ? 0 : tx < hereX ? 1 : -1;
+    const nz = tz === hereZ ? 0 : tz < hereZ ? 1 : -1;
+    return { ok: true, x: tx, y: standY, z: tz, nx, ny: 0, nz, dist: distEye, reason: null };
+  }
+  return null;
 }
 
 export function facePoint(aim: DigAim): { x: number; y: number; z: number } {
@@ -366,8 +437,33 @@ export function facePoint(aim: DigAim): { x: number; y: number; z: number } {
   };
 }
 
+function nearbySurfaceStand(
+  world: VoxelWorld,
+  surfaceY: number,
+  fromX: number,
+  fromZ: number,
+): DiggerPose | null {
+  for (let radius = 1; radius <= 6; radius++) {
+    for (let dz = -radius; dz <= radius; dz++) {
+      for (let dx = -radius; dx <= radius; dx++) {
+        if (Math.max(Math.abs(dx), Math.abs(dz)) !== radius) continue;
+        const x = Math.floor(fromX) + dx + 0.5;
+        const z = Math.floor(fromZ) + dz + 0.5;
+        if (!overlaps(world, x, surfaceY, z) && onGround(world, x, surfaceY, z)) {
+          return { x, y: surfaceY, z, vx: 0, vy: 0, vz: 0, yaw: 0.2, pitch: -0.32 };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 /** Feet on the soil at the middle of the map, dropped into a shaft if one is already there. */
-export function spawnDigger(world: VoxelWorld, surfaceY: number): DiggerPose {
+export function spawnDigger(
+  world: VoxelWorld,
+  surfaceY: number,
+  queen: { x: number; y: number; z: number } | null = null,
+): DiggerPose {
   const x = world.w / 2 + 0.5;
   const z = world.d / 2 + 0.5;
   let y = surfaceY;
@@ -379,7 +475,12 @@ export function spawnDigger(world: VoxelWorld, surfaceY: number): DiggerPose {
       break;
     }
   }
-  return { x, y, z, vx: 0, vy: 0, vz: 0, yaw: 0.2, pitch: -0.32 };
+  const dropped = { x, y, z, vx: 0, vy: 0, vz: 0, yaw: 0.2, pitch: -0.32 };
+  // A reload with a nest stands on the surface by the entrance, not in the chamber.
+  if (queen) {
+    return nearbySurfaceStand(world, surfaceY, x, z) ?? { ...dropped, y: surfaceY, pitch: -0.55 };
+  }
+  return dropped;
 }
 
 function standAt(world: VoxelWorld, x: number, z: number, surfaceY: number): DiggerPose | null {

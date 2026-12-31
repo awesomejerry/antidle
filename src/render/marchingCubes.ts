@@ -146,9 +146,16 @@ function colorAt(
   const cave = 1 - Math.min(1, depth / Math.max(1, surfaceY)) * 0.12;
   // Side walls and ceilings of a dug cell read darker than the soil mass,
   // so a shaft stays a dark opening instead of blending into the cut.
-  const cavity =
-    wy < surfaceY - 0.35 ? 1 - 0.28 * (1 - Math.max(0, normal[1])) : 1;
-  const light = sky * cave * cavity;
+  const wall = 1 - Math.max(0, normal[1]);
+  const cavity = wy < surfaceY - 0.35 ? 1 - 0.64 * wall : 1;
+  // Floors catch more light than the shaft walls, so a downward look still has depth.
+  const floorLift = wy < surfaceY - 0.2 ? 0.58 + 0.92 * Math.max(0, normal[1]) : 1;
+  // Darken wall vertices that sit on a cell edge so the shaft reads as a carved opening.
+  const edgeX = Math.min(wx - Math.floor(wx), Math.ceil(wx) - wx);
+  const edgeZ = Math.min(wz - Math.floor(wz), Math.ceil(wz) - wz);
+  const edge = Math.min(edgeX, edgeZ);
+  const ao = wy < surfaceY - 0.3 && wall > 0.4 ? 0.62 + 0.38 * Math.min(1, edge / 0.16) : 1;
+  const light = sky * cave * cavity * floorLift * ao;
   r *= light;
   g *= light;
   b *= light;

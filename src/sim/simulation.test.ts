@@ -58,6 +58,7 @@ describe('queen and connectivity', () => {
     const placed = sim.placeQueen(4, 3, 4);
     expect(placed.ok).toBe(true);
     expect(sim.ants).toHaveLength(WORKER_COUNT);
+    expect(sim.ants.filter((ant) => ant.emergeAt === 0).length).toBeLessThan(WORKER_COUNT);
     expect(sim.placeQueen(4, 3, 4).reason).toBe('occupied');
     const unique = new Set(sim.ants.map((ant) => `${ant.cx},${ant.cz}`));
     expect(unique.size).toBeGreaterThan(1);

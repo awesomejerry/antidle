@@ -34,6 +34,27 @@ describe('digger camera collision', () => {
     expect(camera.fade).toBeLessThan(0.2);
   });
 
+  it('looks down at the digger while climbing a narrow shaft', () => {
+    const world = soil();
+    for (let y = 5; y < SURFACE_Y; y++) clear(world, 16, y, 16);
+    const pose = {
+      x: 16.5,
+      y: 7.2,
+      z: 16.5,
+      yaw: 0.2,
+      pitch: 0.08,
+    };
+    const camera = resolveDiggerCamera(pose, false, world, true);
+    expect(cameraSphereBlocked(world, camera.x, camera.y, camera.z, CAMERA_RADIUS)).toBe(false);
+    expect(camera.y).toBeGreaterThan(pose.y + 1.4);
+    expect(Math.abs(camera.x - 16.5)).toBeLessThan(0.42);
+    expect(Math.abs(camera.z - 16.5)).toBeLessThan(0.42);
+    expect(camera.lookY).toBeLessThan(camera.y - 1);
+    expect(Math.abs(camera.lookX - pose.x)).toBeLessThan(0.2);
+    expect(Math.abs(camera.lookZ - pose.z)).toBeLessThan(0.2);
+    expect(camera.fade).toBeLessThan(0.2);
+  });
+
   it('looks down a one-cell shaft without entering soil or the digger', () => {
     const world = soil();
     for (let y = 5; y < SURFACE_Y; y++) clear(world, 16, y, 16);
