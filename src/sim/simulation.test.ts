@@ -57,6 +57,9 @@ describe('queen and connectivity', () => {
     sim.refresh();
     const placed = sim.placeQueen(4, 3, 4);
     expect(placed.ok).toBe(true);
+    expect(sim.ants.length).toBeGreaterThan(0);
+    expect(sim.ants.length).toBeLessThanOrEqual(WORKER_COUNT);
+    for (let i = 0; i < 400 && sim.ants.length < WORKER_COUNT; i++) sim.tick();
     expect(sim.ants).toHaveLength(WORKER_COUNT);
     expect(sim.ants.filter((ant) => ant.emergeAt === 0).length).toBeLessThan(WORKER_COUNT);
     expect(sim.placeQueen(4, 3, 4).reason).toBe('occupied');

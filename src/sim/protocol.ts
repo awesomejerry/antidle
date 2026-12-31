@@ -8,6 +8,11 @@ export type InMsg =
       queen: [number, number, number] | null;
       foodCollected?: number;
       farFoodCollected?: number;
+      tick?: number;
+      paintSupply?: number;
+      pheroIndex?: number[];
+      pheroValue?: number[];
+      pheroPainted?: number[];
     }
   | { type: 'dig'; x: number; y: number; z: number; radius: number }
   | { type: 'placeQueen'; x: number; y: number; z: number }

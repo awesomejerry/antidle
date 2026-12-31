@@ -46,6 +46,11 @@ function boot(
   queen: [number, number, number] | null,
   foodCollected = 0,
   farFoodCollected = 0,
+  tick = 0,
+  paintSupply = 120,
+  pheroIndex: number[] = [],
+  pheroValue: number[] = [],
+  pheroPainted: number[] = [],
 ): void {
   speed = 1;
   acc = 0;
@@ -54,6 +59,7 @@ function boot(
   if (dug.length > 0) sim.excavateMany(dug);
   if (queen) sim.placeQueen(queen[0], queen[1], queen[2]);
   sim.restoreFood(foodCollected, farFoodCollected);
+  sim.restoreProgress(tick, paintSupply, pheroIndex, pheroValue, pheroPainted);
   const solid = new Uint8Array(sim.solid);
   post(
     {
@@ -70,7 +76,18 @@ function boot(
 
 function handle(msg: InMsg): void {
   if (msg.type === 'init') {
-    boot(msg.seed, msg.dug, msg.queen, msg.foodCollected ?? 0, msg.farFoodCollected ?? 0);
+    boot(
+      msg.seed,
+      msg.dug,
+      msg.queen,
+      msg.foodCollected ?? 0,
+      msg.farFoodCollected ?? 0,
+      msg.tick ?? 0,
+      msg.paintSupply ?? 120,
+      msg.pheroIndex ?? [],
+      msg.pheroValue ?? [],
+      msg.pheroPainted ?? [],
+    );
     return;
   }
   if (msg.type === 'reset') {

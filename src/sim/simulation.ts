@@ -3,6 +3,8 @@ import {
   ANT_CELLS_PER_SEC,
   FOOD_SENSE,
   FORAGE_LEASH,
+  SURFACE_CAP,
+  TUNNEL_CAP,
   HOME_DELIVER_DIST,
   PAINT_AMOUNT,
   PAINT_COST,
@@ -95,6 +97,8 @@ export class Simulation {
   readonly farFood: { x: number; y: number; z: number };
 
   ants: AntState[] = [];
+  private pendingWorkers = 0;
+  private nextAntId = 0;
   queen: { x: number; y: number; z: number } | null = null;
   foodCollected = 0;
   farFoodCollected = 0;
@@ -108,6 +112,7 @@ export class Simulation {
   private readonly walk: Uint8Array;
   private readonly home: Int16Array;
   private readonly crowd: Uint8Array;
+  private readonly reserved: Uint8Array;
   private phero: Float32Array;
   private pheroNext: Float32Array;
   private painted: Float32Array;
@@ -127,6 +132,7 @@ export class Simulation {
     this.walk = new Uint8Array(n);
     this.home = new Int16Array(n);
     this.crowd = new Uint8Array(n);
+    this.reserved = new Uint8Array(n);
     this.phero = new Float32Array(n);
     this.pheroNext = new Float32Array(n);
     this.painted = new Float32Array(n);
@@ -178,6 +184,24 @@ export class Simulation {
   restoreFood(foodCollected: number, farFoodCollected: number): void {
     this.foodCollected = Math.max(0, Math.floor(foodCollected));
     this.farFoodCollected = Math.min(this.foodCollected, Math.max(0, Math.floor(farFoodCollected)));
+  }
+
+  restoreProgress(
+    tick: number,
+    paintSupply: number,
+    index: ArrayLike<number>,
+    value: ArrayLike<number>,
+    painted: ArrayLike<number>,
+  ): void {
+    this.tickCount = Math.max(0, Math.floor(tick));
+    this.paintSupply = Math.max(0, paintSupply);
+    const n = Math.min(index.length, value.length, painted.length);
+    for (let k = 0; k < n; k++) {
+      const i = index[k];
+      if (i < 0 || i >= this.phero.length) continue;
+      this.phero[i] = Math.max(0, value[k]);
+      this.painted[i] = Math.max(0, painted[k]);
+    }
   }
 
   pheromoneSum(): number {
@@ -263,15 +287,11 @@ export class Simulation {
     this.queen = { x, y, z };
     this.refresh();
     this.ants = [];
-    const spots = this.chamberSpots(x, y, z);
-    for (let i = 0; i < WORKER_COUNT; i++) {
-      const spot = spots[i % spots.length];
-      const ant = this.makeAnt(i, spot.x, spot.y, spot.z);
-      ant.t = ((i * 0.17) % 0.84);
-      ant.emergeAt = Math.floor(i / 2) * 3;
-      this.ants.push(ant);
-    }
+    this.pendingWorkers = WORKER_COUNT;
+    this.nextAntId = 0;
+    this.releaseWorkers();
     this.recountCrowd();
+    this.reserved.set(this.crowd);
     for (const ant of this.ants) {
       this.chooseNext(ant);
       this.syncPosition(ant);
@@ -330,7 +350,14 @@ export class Simulation {
 
   tick(): void {
     this.tickCount++;
+    this.releaseWorkers();
     this.recountCrowd();
+    this.reserved.set(this.crowd);
+    for (const ant of this.ants) {
+      if (ant.nx === ant.cx && ant.ny === ant.cy && ant.nz === ant.cz) continue;
+      const dest = this.index(ant.nx, ant.ny, ant.nz);
+      if (this.reserved[dest] < 255) this.reserved[dest] += 1;
+    }
     const step = ANT_CELLS_PER_SEC / SIM_HZ;
     for (const ant of this.ants) {
       if (this.tickCount < ant.emergeAt) continue;
@@ -503,6 +530,31 @@ export class Simulation {
     };
   }
 
+  /** Place waiting workers only into cells that are still under the occupancy cap. */
+  private releaseWorkers(): void {
+    if (!this.queen || this.pendingWorkers <= 0) return;
+    const spots = this.chamberSpots(this.queen.x, this.queen.y, this.queen.z);
+    this.recountCrowd();
+    while (this.pendingWorkers > 0) {
+      let spot: { x: number; y: number; z: number } | null = null;
+      for (const candidate of spots) {
+        if (this.crowdAt(candidate.x, candidate.y, candidate.z) < this.cellCap(candidate.x, candidate.y, candidate.z)) {
+          spot = candidate;
+          break;
+        }
+      }
+      if (!spot) break;
+      const id = this.nextAntId++;
+      const ant = this.makeAnt(id, spot.x, spot.y, spot.z);
+      ant.t = (id * 0.17) % 0.84;
+      ant.emergeAt = this.tickCount + Math.floor(id / 2) * 3;
+      this.ants.push(ant);
+      const i = this.index(spot.x, spot.y, spot.z);
+      if (this.crowd[i] < 255) this.crowd[i] += 1;
+      this.pendingWorkers--;
+    }
+  }
+
   private refillPaint(): void {
     if (!this.queen) return;
     let emerged = 0;
@@ -564,6 +616,36 @@ export class Simulation {
       const i = this.index(ant.cx, ant.cy, ant.cz);
       if (this.crowd[i] < 255) this.crowd[i] += 1;
     }
+  }
+
+  cellCap(x: number, y: number, z: number): number {
+    if (y >= this.surfaceY) return SURFACE_CAP;
+    let exits = 0;
+    if (this.isWalkable(x + 1, y, z)) exits++;
+    if (this.isWalkable(x - 1, y, z)) exits++;
+    if (this.isWalkable(x, y, z + 1)) exits++;
+    if (this.isWalkable(x, y, z - 1)) exits++;
+    // A one-cell tunnel has two exits. Wider rooms can hold a short queue.
+    return exits <= 2 ? TUNNEL_CAP : 4;
+  }
+
+  reservedAt(x: number, y: number, z: number): number {
+    if (!this.inBounds(x, y, z)) return 255;
+    return this.reserved[this.index(x, y, z)];
+  }
+
+  maxTunnelOccupancy(): number {
+    let max = 0;
+    const counts = new Map<number, number>();
+    for (const ant of this.ants) {
+      if (ant.cy >= this.surfaceY) continue;
+      if (this.cellCap(ant.cx, ant.cy, ant.cz) !== TUNNEL_CAP) continue;
+      const i = this.index(ant.cx, ant.cy, ant.cz);
+      const next = (counts.get(i) ?? 0) + 1;
+      counts.set(i, next);
+      if (next > max) max = next;
+    }
+    return max;
   }
 
   private crowdAt(x: number, y: number, z: number): number {
@@ -712,6 +794,9 @@ export class Simulation {
       const y = ant.cy + dy;
       const z = ant.cz + dz;
       if (!this.isWalkable(x, y, z)) continue;
+      if (!(x === ant.cx && y === ant.cy && z === ant.cz) && this.reservedAt(x, y, z) >= this.cellCap(x, y, z)) {
+        continue;
+      }
       let w = 1;
       if (x === ant.px && y === ant.py && z === ant.pz) w = 0.08;
       const occ = this.crowdAt(x, y, z);
@@ -793,6 +878,12 @@ export class Simulation {
     ant.nx = pick.x;
     ant.ny = pick.y;
     ant.nz = pick.z;
+    if (pick.x !== ant.cx || pick.y !== ant.cy || pick.z !== ant.cz) {
+      // The worker still occupies the old cell until it arrives, so only the
+      // destination is reserved now. The old cell is released on arrival.
+      const to = this.index(pick.x, pick.y, pick.z);
+      if (this.reserved[to] < 255) this.reserved[to] += 1;
+    }
     ant.dx = pick.dx;
     ant.dy = pick.dy;
     ant.dz = pick.dz;
