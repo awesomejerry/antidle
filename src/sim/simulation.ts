@@ -843,6 +843,14 @@ export class Simulation {
     if (y >= this.surfaceY) return false;
     const kind = this.cellKind(x, y, z);
     if (kind === 'tunnel' || kind === 'shaft') return true;
+    // A widened shaft foot is labeled a chamber, but it is still the climb.
+    if (
+      !this.hasFloor(x, y, z) &&
+      this.horizontalExits(x, y, z) >= 1 &&
+      (this.isWalkable(x, y + 1, z) || this.isWalkable(x, y - 1, z))
+    ) {
+      return true;
+    }
     if (this.horizontalExits(x, y, z) > 2) return false;
     // Shaft foot sits under the first climb cell and is labeled a chamber.
     if (!this.hasFloor(x, y, z) && this.hasFloor(x, y - 1, z)) return true;
@@ -869,6 +877,22 @@ export class Simulation {
       if (!this.slotTaken(x, y, z, slot, ant)) return slot;
     }
     return -1;
+  }
+
+  /** After pickup or delivery, move onto this direction's lane when a slot is free. */
+  private relane(ant: AntState): void {
+    if (!this.narrowPassage(ant.cx, ant.cy, ant.cz)) return;
+    const wantOdd = ant.carrying;
+    if ((ant.slot % 2 === 1) === wantOdd) return;
+    const count = this.cellCap(ant.cx, ant.cy, ant.cz);
+    const first = wantOdd ? 1 : 0;
+    for (let slot = first; slot < count; slot += 2) {
+      if (!this.slotTaken(ant.cx, ant.cy, ant.cz, slot, ant)) {
+        ant.slot = slot;
+        ant.nslot = slot;
+        return;
+      }
+    }
   }
 
   sharedSlot(): boolean {
@@ -1093,7 +1117,14 @@ export class Simulation {
       // single food pheromone forms a gradient that points toward the food.
       this.deposit(ant.cx, ant.cy, ant.cz, this.trailAmount(ant.cx, ant.cy, ant.cz));
       const dist = this.homeDist(ant.cx, ant.cy, ant.cz);
-      if (dist >= 0 && dist <= HOME_DELIVER_DIST) {
+      // Deliver on a chamber floor. Corridors and shaft feet stay passages, so a
+      // carrier does not turn outbound while still blocking the inbound lane.
+      if (
+        dist >= 0 &&
+        dist <= HOME_DELIVER_DIST &&
+        this.hasFloor(ant.cx, ant.cy, ant.cz) &&
+        !this.narrowPassage(ant.cx, ant.cy, ant.cz)
+      ) {
         ant.carrying = false;
         this.foodCollected += 1;
         if (ant.carryingFar) this.farFoodCollected += 1;
@@ -1107,6 +1138,7 @@ export class Simulation {
         this.deposit(ant.cx, ant.cy, ant.cz, this.trailAmount(ant.cx, ant.cy, ant.cz) * 1.6);
       }
     }
+    this.relane(ant);
     this.chooseNext(ant);
   }
 
@@ -1122,6 +1154,7 @@ export class Simulation {
   }
 
   private chooseNext(ant: AntState): void {
+    this.relane(ant);
     const options: Array<{
       x: number;
       y: number;
