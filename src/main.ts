@@ -996,6 +996,16 @@ const playtest = {
       if (walk(x, y, z + 1)) exits++;
       if (walk(x, y, z - 1)) exits++;
       if (exits > 2) continue;
+      const roomy = (nx: number, nz: number) => {
+        if (!walk(nx, y, nz)) return false;
+        let n = 0;
+        if (walk(nx + 1, y, nz)) n++;
+        if (walk(nx - 1, y, nz)) n++;
+        if (walk(nx, y, nz + 1)) n++;
+        if (walk(nx, y, nz - 1)) n++;
+        return n >= 3;
+      };
+      if (roomy(x + 1, z) || roomy(x - 1, z) || roomy(x, z + 1) || roomy(x, z - 1)) continue;
       const key = `${x},${y},${z}`;
       const next = (counts.get(key) ?? 0) + 1;
       counts.set(key, next);
