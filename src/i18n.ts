@@ -51,6 +51,7 @@ const STRINGS = {
     guide3: '3. 切到觀察，看工蟻走出食物路',
     guide4: '4. 按 P 塗一條氣味，把工蟻引向遠處的紫漿果',
     paintEmpty: '氣味用完了，等存量補回再塗。',
+    shaftWidened: '工蟻把入口豎井挖寬了一格。',
   },
   en: {
     tagline: 'Dig a nest, place the queen, and watch workers invent a food trail.',
@@ -102,6 +103,7 @@ const STRINGS = {
     guide3: '3. Switch to overview and watch the food trail form',
     guide4: '4. Press P and paint a trail toward the far purple berries',
     paintEmpty: 'The scent tank is empty. Wait for it to refill.',
+    shaftWidened: 'Workers widened the entrance shaft by one cell.',
   },
 } as const;
 

@@ -358,6 +358,8 @@ export class Simulation {
 
   /** Cells the colony dug on its own during the last tick. */
   autoDug: number[] = [];
+  /** True after the colony first widens the entrance shaft. */
+  colonyWidened = false;
   blockedDecisions = 0;
   moveDecisions = 0;
   slotBlocked = 0;
@@ -557,21 +559,79 @@ export class Simulation {
    * The one-cell entrance shaft stays a bottleneck even with wall slots, so the
    * colony widens the shaft beside the queen, one cell at a time.
    */
+  /**
+   * Widen only the shaft that connects the nest to the surface.
+   * Chamber cells and existing player tunnels are left alone.
+   */
   private widenEntrance(): void {
     this.autoDug = [];
     if (!this.queen) return;
     if (this.tickCount % (SIM_HZ * 4) !== 0) return;
-    const x = this.queen.x + 1;
-    const z = this.queen.z;
-    if (x >= this.w) return;
-    for (let y = this.queen.y; y < this.surfaceY; y++) {
-      if (!this.isSolid(x, y, z)) continue;
-      if (!this.isWalkable(this.queen.x, y, z)) continue;
-      if (!this.excavate(x, y, z)) continue;
-      this.refresh();
-      this.autoDug.push(this.index(x, y, z));
-      return;
+    const shaft = this.entranceShaft();
+    if (!shaft) return;
+    const sides: Array<[number, number]> = [
+      [shaft.x + 1, shaft.z],
+      [shaft.x - 1, shaft.z],
+      [shaft.x, shaft.z + 1],
+      [shaft.x, shaft.z - 1],
+    ];
+    for (let y = shaft.top; y >= shaft.bottom; y--) {
+      if (this.shaftLevelWide(shaft.x, y, shaft.z)) continue;
+      for (const [x, z] of sides) {
+        if (!this.inBounds(x, y, z) || !this.isSolid(x, y, z)) continue;
+        if (this.cellKind(x, y, z) === 'chamber') continue;
+        if (!this.excavate(x, y, z)) continue;
+        this.refresh();
+        this.autoDug.push(this.index(x, y, z));
+        this.colonyWidened = true;
+        return;
+      }
     }
+  }
+
+  /** Surface opening reached from the queen, and the vertical shaft under it. */
+  private entranceShaft(): { x: number; z: number; top: number; bottom: number } | null {
+    if (!this.queen) return null;
+    const seen = new Uint8Array(this.solid.length);
+    const queue: Array<[number, number, number]> = [[this.queen.x, this.queen.y, this.queen.z]];
+    seen[this.index(this.queen.x, this.queen.y, this.queen.z)] = 1;
+    let best: { x: number; z: number; dist: number } | null = null;
+    while (queue.length > 0) {
+      const [x, y, z] = queue.shift()!;
+      if (y === this.surfaceY - 1 && this.isWalkable(x, this.surfaceY, z)) {
+        const dist = Math.abs(x - this.queen.x) + Math.abs(z - this.queen.z);
+        if (!best || dist < best.dist || (dist === best.dist && (x < best.x || (x === best.x && z < best.z)))) {
+          best = { x, z, dist };
+        }
+      }
+      for (const [dx, dy, dz] of DIRS) {
+        const nx = x + dx;
+        const ny = y + dy;
+        const nz = z + dz;
+        if (!this.isWalkable(nx, ny, nz) || ny >= this.surfaceY) continue;
+        const i = this.index(nx, ny, nz);
+        if (seen[i]) continue;
+        seen[i] = 1;
+        queue.push([nx, ny, nz]);
+      }
+    }
+    if (!best) return null;
+    let bottom = this.surfaceY - 1;
+    for (let y = this.surfaceY - 1; y > this.queen.y; y--) {
+      if (!this.isWalkable(best.x, y, best.z)) break;
+      if (this.cellKind(best.x, y, best.z) === 'chamber') break;
+      bottom = y;
+    }
+    return { x: best.x, z: best.z, top: this.surfaceY - 1, bottom };
+  }
+
+  private shaftLevelWide(x: number, y: number, z: number): boolean {
+    return (
+      this.isWalkable(x + 1, y, z) ||
+      this.isWalkable(x - 1, y, z) ||
+      this.isWalkable(x, y, z + 1) ||
+      this.isWalkable(x, y, z - 1)
+    );
   }
 
   /** Place waiting workers only into cells that are still under the occupancy cap. */
@@ -814,14 +874,6 @@ export class Simulation {
     return false;
   }
 
-  private overlapsOther(ant: AntState): boolean {
-    const pose = this.bodyPose(ant);
-    for (const other of this.ants) {
-      if (other === ant || this.tickCount < other.emergeAt) continue;
-      if (bodyGap(pose, this.bodyPose(other)) < BODY_GAP_MIN) return true;
-    }
-    return false;
-  }
 
   /** Push overlapping bodies apart, then put anyone pushed into soil back in the cavity. */
   private separateAnts(): void {

@@ -42,7 +42,7 @@ export type OutMsg =
       foodCollected: number;
       seed: number;
     }
-  | { type: 'digResult'; cells: number[] }
+  | { type: 'digResult'; cells: number[]; widened?: boolean }
   | {
       type: 'queenResult';
       ok: boolean;

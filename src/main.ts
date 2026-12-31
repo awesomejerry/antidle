@@ -343,6 +343,7 @@ let savedPheroIndex: number[] = [];
 let savedPheroValue: number[] = [];
 let savedPheroPainted: number[] = [];
 let sawOverview = false;
+let widenNoticeShown = false;
 
 function writeSaveNow(): void {
   if (!ready || !solid) return;
@@ -693,6 +694,10 @@ worker.onmessage = (event: MessageEvent<OutMsg>) => {
   if (msg.type === 'digResult') {
     if (msg.cells.length > 0) dugOnce = true;
     world.applyDig(msg.cells);
+    if (msg.widened && !widenNoticeShown) {
+      widenNoticeShown = true;
+      toast(t('shaftWidened'));
+    }
     renderChrome();
     scheduleSave();
     return;

@@ -48,4 +48,50 @@ describe('tunnel slots', () => {
     expect(sim.isSolid(17, 10, 16)).toBe(false);
     expect(sim.sharedSlot()).toBe(false);
   });
+
+  it('widens a west entrance and leaves the queen east wall alone', () => {
+    const sim = new Simulation({ seed: 21, w: WORLD_W, h: WORLD_H, d: WORLD_D, surfaceY: SURFACE_Y });
+    for (let zz = 15; zz <= 17; zz++) {
+      for (let xx = 15; xx <= 17; xx++) {
+        sim.excavate(xx, 7, zz);
+        sim.excavate(xx, 8, zz);
+      }
+    }
+    for (let x = 13; x <= 15; x++) sim.excavate(x, 7, 16);
+    for (let y = 7; y < SURFACE_Y; y++) sim.excavate(13, y, 16);
+    sim.refresh();
+    expect(sim.placeQueen(16, 7, 16).ok).toBe(true);
+    for (let tick = 0; tick < SIM_HZ * 20; tick++) sim.tick();
+    expect(sim.isSolid(17, 10, 16)).toBe(true);
+    const widened = [sim.isSolid(14, 10, 16), sim.isSolid(12, 10, 16), sim.isSolid(13, 10, 17), sim.isSolid(13, 10, 15)];
+    expect(widened.some((solid) => !solid)).toBe(true);
+  });
+
+  it('widens an east entrance beside that shaft', () => {
+    const sim = new Simulation({ seed: 21, w: WORLD_W, h: WORLD_H, d: WORLD_D, surfaceY: SURFACE_Y });
+    for (let zz = 15; zz <= 17; zz++) {
+      for (let xx = 15; xx <= 17; xx++) {
+        sim.excavate(xx, 7, zz);
+        sim.excavate(xx, 8, zz);
+      }
+    }
+    for (let x = 17; x <= 19; x++) sim.excavate(x, 7, 16);
+    for (let y = 7; y < SURFACE_Y; y++) sim.excavate(19, y, 16);
+    sim.refresh();
+    expect(sim.placeQueen(16, 7, 16).ok).toBe(true);
+    for (let tick = 0; tick < SIM_HZ * 20; tick++) sim.tick();
+    expect(sim.isSolid(17, 10, 16)).toBe(true);
+    const widened = [sim.isSolid(18, 10, 16), sim.isSolid(20, 10, 16), sim.isSolid(19, 10, 17), sim.isSolid(19, 10, 15)];
+    expect(widened.some((solid) => !solid)).toBe(true);
+  });
+
+  it('does not dig past a shaft the player already widened', () => {
+    const sim = nest(21);
+    for (let y = 9; y < SURFACE_Y; y++) sim.excavate(17, y, 16);
+    sim.refresh();
+    for (let tick = 0; tick < SIM_HZ * 20; tick++) sim.tick();
+    expect(sim.isSolid(18, 10, 16)).toBe(true);
+    expect(sim.isSolid(15, 10, 16)).toBe(true);
+    expect(sim.colonyWidened).toBe(false);
+  });
 });

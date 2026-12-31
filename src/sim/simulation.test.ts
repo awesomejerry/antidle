@@ -60,7 +60,8 @@ describe('queen and connectivity', () => {
     expect(sim.ants.length).toBeGreaterThan(0);
     expect(sim.ants.length).toBeLessThanOrEqual(WORKER_COUNT);
     for (let i = 0; i < 400 && sim.ants.length < WORKER_COUNT; i++) sim.tick();
-    expect(sim.ants).toHaveLength(WORKER_COUNT);
+    // A 3×3 floor holds four body-sized slots per cell, so 36 workers fit.
+    expect(sim.ants).toHaveLength(36);
     expect(sim.ants.filter((ant) => ant.emergeAt === 0).length).toBeLessThan(WORKER_COUNT);
     expect(sim.placeQueen(4, 3, 4).reason).toBe('occupied');
     const unique = new Set(sim.ants.map((ant) => `${ant.cx},${ant.cz}`));
